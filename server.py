@@ -1,9 +1,10 @@
-"""VYRO LIVE 9.0 — password-protected single-instance test service."""
-import base64, hashlib, hmac, json, os, secrets, sqlite3, threading, time
+"""VYRO LIVE 10.0 — password-protected single-instance test service."""
+import csv, io, base64, hashlib, hmac, json, os, secrets, sqlite3, threading, time
 from contextlib import contextmanager
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
+from datetime import datetime, timezone
 
 ROOT = Path(__file__).resolve().parent
 DB = Path(os.environ.get("VYRO_DB", str(ROOT / "vyro.db")))
@@ -12,6 +13,8 @@ ACCESS = os.environ.get("VYRO_TEST_PASSWORD", "")
 if len(ACCESS) < 16:
     raise RuntimeError("Set VYRO_TEST_PASSWORD to a private password of at least 16 characters")
 BASIC = "Basic " + base64.b64encode(("vyro:" + ACCESS).encode()).decode()
+OWNER_SECRET = os.environ.get("VYRO_OWNER_PASSWORD", "")
+OWNER_ENABLED = 16 <= len(OWNER_SECRET) <= 256 and OWNER_SECRET != ACCESS
 STUN = [x.strip() for x in os.environ.get("VYRO_STUN_URLS", "").split(",") if x.strip()]
 TURN = [x.strip() for x in os.environ.get("VYRO_TURN_URLS", "").split(",") if x.strip()]
 TURN_SECRET = os.environ.get("VYRO_TURN_SECRET", "")
@@ -45,6 +48,16 @@ with db() as c:
     """)
     if "expires" not in [r["name"] for r in c.execute("PRAGMA table_info(sessions)")]:
         c.execute("ALTER TABLE sessions ADD COLUMN expires INTEGER NOT NULL DEFAULT 0")
+    for table,column,definition in (
+        ("users","suspended","INTEGER NOT NULL DEFAULT 0"),
+        ("products","hidden","INTEGER NOT NULL DEFAULT 0"),
+        ("orders","created_at","INTEGER"),
+    ):
+        if column not in [r["name"] for r in c.execute(f"PRAGMA table_info({table})")]:
+            c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+    c.execute("""CREATE TABLE IF NOT EXISTS owner_audit(
+        id INTEGER PRIMARY KEY, action TEXT NOT NULL, target TEXT NOT NULL,
+        created_at INTEGER NOT NULL)""")
     c.execute("DELETE FROM sessions WHERE expires<=?", (int(time.time()),))
 
 class Problem(Exception):
@@ -68,15 +81,16 @@ def shop_name(c, uid):
     return row["shop"] if row else f"Seller {uid}"
 
 def product_list(c, uid, only=None):
-    sql = """SELECT p.id,p.uid AS seller,p.name,p.price,p.stock,
+    sql = """SELECT p.id,p.uid AS seller,p.name,p.price,p.stock,p.hidden,
              COALESCE(pr.shop,'Seller '||p.uid) AS shop,COALESCE(pr.bio,'') AS bio,
-             EXISTS(SELECT 1 FROM photos WHERE pid=p.id) AS has_photo,
+             (p.hidden=0 AND u.suspended=0 AND EXISTS(SELECT 1 FROM photos WHERE pid=p.id)) AS has_photo,
              (SELECT COUNT(*) FROM likes WHERE pid=p.id) AS likes,
              EXISTS(SELECT 1 FROM likes WHERE pid=p.id AND uid=?) AS liked,
              EXISTS(SELECT 1 FROM follows WHERE seller=p.uid AND uid=?) AS following
-             FROM products p LEFT JOIN profiles pr ON p.uid=pr.uid"""
+             FROM products p JOIN users u ON u.id=p.uid LEFT JOIN profiles pr ON p.uid=pr.uid"""
     params=[uid,uid]
     if only is not None: sql+=" WHERE p.uid=?"; params.append(only)
+    else: sql+=" WHERE p.hidden=0 AND u.suspended=0"
     return [dict(r) for r in c.execute(sql+" ORDER BY p.id DESC LIMIT 100",params)]
 
 def ice_config(uid):
@@ -91,21 +105,39 @@ def ice_config(uid):
 rooms={}
 lock=threading.RLock()
 MAX_VIEWERS=4
+def prune_rooms():
+    now=time.monotonic()
+    for k,r in list(rooms.items()):
+        if now-r["seen"]>65: del rooms[k]; continue
+        for pid,m in list(r["members"].items()):
+            if now-m["seen"]>60:
+                del r["members"][pid]
+                r["hostqueue"]=[x for x in r["hostqueue"] if x["peer"]!=pid]
+
+def close_moderated_rooms(user=None,product=None):
+    with lock:
+        for rid,r in list(rooms.items()):
+            if (user is not None and r["owner"]==user) or (product is not None and r["product"]==product):
+                del rooms[rid]
+                continue
+            if user is not None:
+                for peer,member in list(r["members"].items()):
+                    if member["uid"]==user:
+                        del r["members"][peer]
+                        r["hostqueue"]=[e for e in r["hostqueue"] if e["peer"]!=peer]
+
 def live(path, post, d, uid):
     now=time.monotonic()
     with lock:
-        for k,r in list(rooms.items()):
-            if now-r["seen"]>65: del rooms[k]; continue
-            for pid,m in list(r["members"].items()):
-                if now-m["seen"]>60: 
-                    del r["members"][pid]
-                    r["hostqueue"]=[x for x in r["hostqueue"] if x["peer"]!=pid]
+        prune_rooms()
+        with db() as c:
+            require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0",(uid,)).fetchone(),"Account unavailable",403)
         if path=="list" and not post:
             return [{"id":k,"title":r["title"],"product":r["product"],"shop":r["shop"],"viewers":len(r["members"])} for k,r in rooms.items()]
         if path=="start" and post:
             title=clean(d.get("title"),100); product=d.get("product")
             with db() as c:
-                require(c.execute("SELECT id FROM products WHERE id=? AND uid=?",(product,uid)).fetchone(),"Choose your own product")
+                require(c.execute("SELECT id FROM products WHERE id=? AND uid=? AND hidden=0",(product,uid)).fetchone(),"Choose your own product")
                 shop=shop_name(c,uid)
             for k,r in list(rooms.items()):
                 if r["owner"]==uid: del rooms[k]
@@ -163,7 +195,7 @@ def live(path, post, d, uid):
 def route(path, post, d, session):
     with db() as c:
         now=int(time.time())
-        u=c.execute("SELECT uid FROM sessions WHERE token=? AND expires>?",(session,now)).fetchone()
+        u=c.execute("SELECT s.uid FROM sessions s JOIN users u ON u.id=s.uid WHERE s.token=? AND s.expires>? AND u.suspended=0",(session,now)).fetchone()
         uid=u["uid"] if u else 0
         if path in ("/api/register","/api/login") and post:
             email=clean(d.get("email"),254).lower(); password=d.get("password")
@@ -175,6 +207,7 @@ def route(path, post, d, session):
                 c.execute("INSERT INTO users(email,password,salt) VALUES(?,?,?)",(email,digest(password,salt),salt))
             user=c.execute("SELECT * FROM users WHERE email=?",(email,)).fetchone()
             require(user and hmac.compare_digest(user["password"],digest(password,user["salt"])),"Incorrect email or password",401)
+            require(not user["suspended"],"This account is suspended. Contact the platform owner.",403)
             token=secrets.token_urlsafe(32)
             c.execute("DELETE FROM sessions WHERE expires<=?",(now,))
             c.execute("INSERT INTO sessions(token,uid,expires) VALUES(?,?,?)",(token,user["id"],now+86400))
@@ -182,7 +215,7 @@ def route(path, post, d, session):
         if path=="/api/products" and not post: return product_list(c,uid)
         if path.startswith("/api/photo/") and not post:
             pid=path.rsplit("/",1)[1]; require(pid.isdecimal(),"Not found",404)
-            img=c.execute("SELECT jpeg FROM photos WHERE pid=?",(pid,)).fetchone()
+            img=c.execute("SELECT ph.jpeg FROM photos ph JOIN products p ON p.id=ph.pid JOIN users u ON u.id=p.uid WHERE ph.pid=? AND p.hidden=0 AND u.suspended=0",(pid,)).fetchone()
             require(img,"Image not found",404)
             return ("image/jpeg",img["jpeg"])
         require(uid,"Sign in first",401)
@@ -212,28 +245,152 @@ def route(path, post, d, session):
             if raw: c.execute("INSERT INTO photos(pid,jpeg) VALUES(?,?)",(pid,raw))
             return {"ok":True,"id":pid}
         if path=="/api/like" and post:
-            pid=d.get("id"); require(c.execute("SELECT id FROM products WHERE id=?",(pid,)).fetchone(),"Product not found",404)
+            pid=d.get("id"); require(c.execute("SELECT p.id FROM products p JOIN users u ON p.uid=u.id WHERE p.id=? AND p.hidden=0 AND u.suspended=0",(pid,)).fetchone(),"Product not found",404)
             if d.get("active") is True: c.execute("INSERT OR IGNORE INTO likes VALUES(?,?)",(uid,pid))
             else: c.execute("DELETE FROM likes WHERE uid=? AND pid=?",(uid,pid))
             return {"ok":True}
         if path=="/api/follow" and post:
-            seller=d.get("seller"); require(seller!=uid and c.execute("SELECT id FROM users WHERE id=?",(seller,)).fetchone(),"Choose another seller")
+            seller=d.get("seller"); require(seller!=uid and c.execute("SELECT id FROM users WHERE id=? AND suspended=0",(seller,)).fetchone(),"Choose another seller")
             if d.get("active") is True: c.execute("INSERT OR IGNORE INTO follows VALUES(?,?)",(uid,seller))
             else: c.execute("DELETE FROM follows WHERE uid=? AND seller=?",(uid,seller))
             return {"ok":True}
         if path=="/api/buy" and post:
             c.execute("BEGIN IMMEDIATE")
-            p=c.execute("SELECT * FROM products WHERE id=?",(d.get("id"),)).fetchone()
+            require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0",(uid,)).fetchone(),"Account unavailable",403)
+            p=c.execute("SELECT p.* FROM products p JOIN users u ON p.uid=u.id WHERE p.id=? AND p.hidden=0 AND u.suspended=0",(d.get("id"),)).fetchone()
             require(p and p["stock"]>0 and p["uid"]!=uid,"Unavailable or your own product")
             c.execute("UPDATE products SET stock=stock-1 WHERE id=?",(p["id"],))
             commission=(p["price"]*5+50)//100
-            order=c.execute("INSERT INTO orders(buyer,seller,product,amount,commission) VALUES(?,?,?,?,?)",(uid,p["uid"],p["name"],p["price"],commission)).lastrowid
+            order=c.execute("INSERT INTO orders(buyer,seller,product,amount,commission,created_at) VALUES(?,?,?,?,?,?)",(uid,p["uid"],p["name"],p["price"],commission,now)).lastrowid
             return {"ok":True,"order":order,"amount":p["price"],"commission":commission}
         if path=="/api/orders" and not post:
-            return [dict(r) for r in c.execute("""SELECT id,product,amount,commission,CASE WHEN seller=? THEN 'Sale' ELSE 'Purchase' END AS role FROM orders WHERE buyer=? OR seller=? ORDER BY id DESC""",(uid,uid,uid))]
+            return [dict(r) for r in c.execute("""SELECT id,product,amount,commission,created_at,CASE WHEN seller=? THEN 'Sale' ELSE 'Purchase' END AS role FROM orders WHERE buyer=? OR seller=? ORDER BY id DESC""",(uid,uid,uid))]
         raise Problem("Not found",404)
 
-ASSETS={"/":("index.html","text/html; charset=utf-8"),"/app.js":("app.js","application/javascript; charset=utf-8"),"/live.js":("live.js","application/javascript; charset=utf-8"),"/styles.css":("styles.css","text/css; charset=utf-8"),"/previous-demo.html":("previous-demo.html","text/html; charset=utf-8")}
+# Separate owner authentication. Normal marketplace registration cannot grant owner privileges.
+owner_lock=threading.RLock()
+owner_sessions={}
+owner_failures=[]
+OWNER_SESSION_SECONDS=7200
+
+def owner_token_key(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+def clean_owner_sessions(now):
+    for k,expiry in list(owner_sessions.items()):
+        if expiry<=now: del owner_sessions[k]
+
+def owner_auth(token):
+    require(OWNER_ENABLED,"Owner access is not configured. Set a separate VYRO_OWNER_PASSWORD in Render.",503)
+    with owner_lock:
+        now=time.monotonic(); clean_owner_sessions(now)
+        require(token and owner_sessions.get(owner_token_key(token),0)>now,"Owner sign-in required",401)
+
+def owner_login(d):
+    require(OWNER_ENABLED,"Owner access is not configured. Set a separate VYRO_OWNER_PASSWORD in Render.",503)
+    password=d.get("password")
+    require(isinstance(password,str) and len(password)<=256,"Invalid owner password")
+    with owner_lock:
+        now=time.monotonic()
+        owner_failures[:]=[t for t in owner_failures if now-t<300]
+        require(len(owner_failures)<6,"Too many attempts. Wait five minutes.",429)
+        if not hmac.compare_digest(password.encode(),OWNER_SECRET.encode()):
+            owner_failures.append(now)
+            raise Problem("Incorrect owner password",401)
+        owner_failures.clear();clean_owner_sessions(now)
+        token=secrets.token_urlsafe(40)
+        if len(owner_sessions)>=5: owner_sessions.pop(min(owner_sessions,key=owner_sessions.get))
+        owner_sessions[owner_token_key(token)]=now+OWNER_SESSION_SECONDS
+        return {"token":token,"expiresIn":OWNER_SESSION_SECONDS}
+
+def owner_audit(c,action,target):
+    c.execute("INSERT INTO owner_audit(action,target,created_at) VALUES(?,?,?)",(action,str(target),int(time.time())))
+
+def owner_overview():
+    with db() as c:
+        c.execute("BEGIN")
+        sums=dict(c.execute("SELECT COUNT(*) AS orders,COALESCE(SUM(amount),0) AS gross,COALESCE(SUM(commission),0) AS commission FROM orders").fetchone())
+        counts=dict(c.execute("""SELECT
+            (SELECT COUNT(*) FROM users) AS accounts,
+            (SELECT COUNT(*) FROM users WHERE suspended=1) AS suspended,
+            (SELECT COUNT(DISTINCT uid) FROM products) AS sellers,
+            (SELECT COUNT(DISTINCT buyer) FROM orders) AS buyers,
+            (SELECT COUNT(*) FROM products) AS products,
+            (SELECT COUNT(*) FROM products p JOIN users u ON p.uid=u.id WHERE p.hidden=0 AND u.suspended=0) AS visible_products""").fetchone())
+        users=[dict(r) for r in c.execute("""SELECT u.id,u.email,u.suspended,
+            COALESCE(pr.shop,'Seller '||u.id) AS shop,
+            (SELECT COUNT(*) FROM products WHERE uid=u.id) AS products,
+            (SELECT COUNT(*) FROM orders WHERE seller=u.id) AS sales,
+            (SELECT COUNT(*) FROM orders WHERE buyer=u.id) AS purchases
+            FROM users u LEFT JOIN profiles pr ON pr.uid=u.id ORDER BY u.id DESC LIMIT 250""")]
+        listings=[dict(r) for r in c.execute("""SELECT p.id,p.name,p.price,p.stock,p.hidden,p.uid AS seller,u.suspended,
+            COALESCE(pr.shop,'Seller '||p.uid) AS shop FROM products p JOIN users u ON u.id=p.uid
+            LEFT JOIN profiles pr ON pr.uid=p.uid ORDER BY p.id DESC LIMIT 250""")]
+        orders=[dict(r) for r in c.execute("""SELECT id,buyer,seller,product,amount,commission,created_at
+            FROM orders ORDER BY id DESC LIMIT 250""")]
+        audit=[dict(r) for r in c.execute("SELECT id,action,target,created_at FROM owner_audit ORDER BY id DESC LIMIT 100")]
+    with lock:
+        prune_rooms()
+        active=[{"id":rid,"title":r["title"],"seller":r["owner"],"shop":r["shop"],"product":r["product"],"viewers":len(r["members"])} for rid,r in rooms.items()]
+    return {"metrics":{**sums,**counts,"seller_share":sums["gross"]-sums["commission"],"live":len(active),
+        "viewers":sum(x["viewers"] for x in active)},"users":users,"listings":listings,"orders":orders,"broadcasts":active,"audit":audit,
+        "relayConfigured":bool(TURN),"databaseDirectory":str(DB.parent),"limit":250}
+
+def csv_cell(value):
+    if isinstance(value,str) and value.lstrip().startswith(("=","+","-","@")): return "'"+value
+    if isinstance(value,str) and value.startswith(("\t","\r","\n")): return "'"+value
+    return value
+
+def owner_export():
+    out=io.StringIO(newline="")
+    writer=csv.writer(out)
+    writer.writerow(["Demo order ID","Date UTC","Buyer ID","Seller ID","Product","Gross MUR","Commission MUR","Seller share MUR"])
+    with db() as c:
+        for r in c.execute("SELECT * FROM orders ORDER BY id DESC LIMIT 10000"):
+            stamp=datetime.fromtimestamp(r["created_at"],timezone.utc).isoformat() if r["created_at"] else ""
+            writer.writerow([r["id"],stamp,r["buyer"],r["seller"],csv_cell(r["product"]),f'{r["amount"]/100:.2f}',f'{r["commission"]/100:.2f}',f'{(r["amount"]-r["commission"])/100:.2f}'])
+        owner_audit(c,"Export demo transactions","Latest 10000 orders maximum")
+    return ("text/csv; charset=utf-8",out.getvalue().encode("utf-8-sig"))
+
+def owner_route(path,post,d,token):
+    if path=="status" and not post: return {"configured":OWNER_ENABLED}
+    if path=="login" and post: return owner_login(d)
+    owner_auth(token)
+    if path=="logout" and post:
+        with owner_lock: owner_sessions.pop(owner_token_key(token),None)
+        return {"ok":True}
+    if path=="overview" and not post: return owner_overview()
+    if path=="export" and not post: return owner_export()
+    if path=="account" and post:
+        uid=d.get("id"); state=d.get("suspended")
+        require(type(uid)==int and uid>0 and type(state)==bool,"Invalid account action")
+        with db() as c:
+            require(c.execute("SELECT id FROM users WHERE id=?",(uid,)).fetchone(),"Account not found",404)
+            c.execute("UPDATE users SET suspended=? WHERE id=?",(int(state),uid))
+            if state: c.execute("DELETE FROM sessions WHERE uid=?",(uid,))
+            owner_audit(c,"Suspend account" if state else "Restore account",uid)
+        if state: close_moderated_rooms(user=uid)
+        return {"ok":True}
+    if path=="listing" and post:
+        pid=d.get("id"); state=d.get("hidden")
+        require(type(pid)==int and pid>0 and type(state)==bool,"Invalid listing action")
+        with db() as c:
+            require(c.execute("SELECT id FROM products WHERE id=?",(pid,)).fetchone(),"Listing not found",404)
+            c.execute("UPDATE products SET hidden=? WHERE id=?",(int(state),pid))
+            owner_audit(c,"Hide product" if state else "Restore product",pid)
+        if state: close_moderated_rooms(product=pid)
+        return {"ok":True}
+    if path=="broadcast" and post:
+        rid=clean(d.get("id"),100)
+        with lock:
+            prune_rooms()
+            require(rid in rooms,"Broadcast has already ended",404)
+            del rooms[rid]
+        with db() as c: owner_audit(c,"End broadcast",rid)
+        return {"ok":True}
+    raise Problem("Not found",404)
+
+ASSETS={"/owner":("owner.html","text/html; charset=utf-8"),"/owner.js":("owner.js","application/javascript; charset=utf-8"),"/owner.css":("owner.css","text/css; charset=utf-8"),"/":("index.html","text/html; charset=utf-8"),"/app.js":("app.js","application/javascript; charset=utf-8"),"/live.js":("live.js","application/javascript; charset=utf-8"),"/styles.css":("styles.css","text/css; charset=utf-8"),"/previous-demo.html":("previous-demo.html","text/html; charset=utf-8")}
 class Handler(BaseHTTPRequestHandler):
     def send(self, status, data, mime="application/json; charset=utf-8", challenge=False):
         if not isinstance(data,bytes): data=json.dumps(data).encode()
@@ -262,7 +419,10 @@ class Handler(BaseHTTPRequestHandler):
                 require(0<n<=330000,"Invalid request size",413)
                 require(self.headers.get("Content-Type","").split(";")[0]=="application/json","JSON required",415)
                 d=json.loads(self.rfile.read(n)); require(isinstance(d,dict),"Invalid request")
-            result=route(path,post,d,self.headers.get("X-Vyro-Token",""))
+            if path.startswith("/api/owner/"):
+                result=owner_route(path[11:],post,d,self.headers.get("X-Vyro-Owner-Token",""))
+            else:
+                result=route(path,post,d,self.headers.get("X-Vyro-Token",""))
             if isinstance(result,tuple): return self.send(200,result[1],result[0])
             return self.send(200,result)
         except Problem as e: return self.send(e.status,{"error":e.message})
@@ -273,5 +433,5 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(500,{"error":"Server error. Try again."})
 if __name__=="__main__":
     port=int(os.environ.get("PORT","8000"))
-    print(f"VYRO LIVE 9.0 private test listening on {port}",flush=True)
+    print(f"VYRO LIVE 10.0 private test listening on {port}",flush=True)
     ThreadingHTTPServer(("0.0.0.0",port),Handler).serve_forever()

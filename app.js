@@ -3,8 +3,8 @@ const $=id=>document.getElementById(id);
 const currency=new Intl.NumberFormat("en-MU",{minimumFractionDigits:2,maximumFractionDigits:2});
 const money=n=>"Rs "+currency.format(Number(n)/100);
 let token="",me=null,products=[],myProducts=[],orders=[],filter="all",page="discover",photo="",photoBusy=false,photoVersion=0,pending=new Set();
-try{token=sessionStorage.getItem("vyro9-session")||""}catch{}
-function setToken(t){token=t;try{if(t)sessionStorage.setItem("vyro9-session",t);else sessionStorage.removeItem("vyro9-session")}catch{}}
+try{token=sessionStorage.getItem("vyro10-session")||""}catch{}
+function setToken(t){token=t;try{if(t)sessionStorage.setItem("vyro10-session",t);else sessionStorage.removeItem("vyro10-session")}catch{}}
 function node(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e}
 function button(text,cls,click){const b=node("button",cls,text);b.type="button";b.onclick=click;return b}
 function status(id,text,error=false){const e=$(id);e.textContent=text;e.classList.toggle("error",error);e.hidden=!text}
@@ -45,7 +45,7 @@ function productCard(p,own=false){
  const card=node("article","product");card.id=own?"own-"+p.id:"product-"+p.id;
  const body=node("div","product-body");
  const seller=button(p.shop,"shop text-button",()=>{filter="all";updateFilters();$("search").value=p.shop;navigate("discover");renderProducts();if(p.bio)notice(p.bio)});seller.style.padding="0";seller.style.background="transparent";
- body.append(seller,node("div","product-name",p.name),node("div","price",money(p.price)),node("div","stock",p.stock?p.stock+" available":"Sold out"));
+ body.append(seller,node("div","product-name",p.name),node("div","price",money(p.price)),node("div","stock",p.hidden?"Hidden by owner":p.stock?p.stock+" available":"Sold out"));
  if(!own){
  const actions=node("div","product-actions");
  const buy=button("Demo buy","primary",()=>purchase(p.id));
@@ -80,7 +80,7 @@ async function loadMine(){
  $("ownCount").textContent=myProducts.length;
  $("ownProducts").replaceChildren(...(myProducts.length?myProducts.map(p=>productCard(p,true)):[empty("Your shop has no products yet.")]));
  const old=$("featured").value;
- $("featured").replaceChildren(...myProducts.map(p=>{const o=node("option","",p.name);o.value=p.id;return o}));if(myProducts.some(p=>String(p.id)===old))$("featured").value=old;
+ $("featured").replaceChildren(...myProducts.filter(p=>!p.hidden).map(p=>{const o=node("option","",p.name);o.value=p.id;return o}));if(myProducts.some(p=>!p.hidden&&String(p.id)===old))$("featured").value=old;
 }
 function totals(){
  const sales=orders.filter(o=>o.role==="Sale");const gross=sales.reduce((n,o)=>n+o.amount,0),fee=sales.reduce((n,o)=>n+o.commission,0);

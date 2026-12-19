@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#11111b"><meta name="robots" content="noindex,nofollow"><title>VYRO LIVE | Owner dashboard</title><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/owner.css"><link rel="icon" href="data:,"><script defer src="/owner.js"></script>
+</head>
+<body class="owner-body">
+<header class="owner-top"><a class="logo" href="/">VYRO<span>LIVE</span></a><div class="owner-header-actions"><span class="owner-lock">Owner portal · 10.0</span><a href="/" class="quiet">Marketplace ↗</a><button id="ownerLogout" class="quiet" hidden>Lock dashboard</button></div></header>
+<main class="owner-main">
+<div id="ownerNotice" class="notice" hidden role="status" aria-live="polite"></div>
+<section id="ownerGate" class="gate">
+<div class="gate-mark" aria-hidden="true">▣</div>
+<h1>Owner access</h1>
+<p class="muted">This portal is separate from buyer and seller accounts. Enter your private owner password.</p>
+<form id="ownerLogin">
+<label>Owner password<input id="ownerPassword" type="password" autocomplete="current-password" maxlength="256" minlength="16" required></label>
+<button id="ownerLoginButton" class="primary full" type="submit">Unlock dashboard</button>
+</form>
+<p id="ownerSetup" class="notice" hidden>Owner access is not configured. Add a separate, strong VYRO_OWNER_PASSWORD in Render's Environment settings. Do not use the preview password or upload it to GitHub.</p>
+</section>
+<div id="ownerDashboard" hidden>
+<div class="owner-intro"><div><p class="eyebrow">PLATFORM MANAGEMENT</p><h1>Owner dashboard</h1><p class="muted">Mauritius · MUR · All amounts are simulated</p></div><button id="reloadOwner" class="primary">Refresh dashboard</button></div>
+<div class="kpi-grid">
+<article class="kpi accent"><span class="kpi-label">VYRO commission</span><strong id="kCommission">Rs 0.00</strong><small>Demo platform earnings</small></article>
+<article class="kpi"><span class="kpi-label">Gross sales</span><strong id="kGross">Rs 0.00</strong><small id="kOrderCount">0 demo orders</small></article>
+<article class="kpi"><span class="kpi-label">Seller share</span><strong id="kShare">Rs 0.00</strong><small>Before fees · simulated</small></article>
+<article class="kpi"><span class="kpi-label">Accounts</span><strong id="kUsers">0</strong><small id="kSuspended">0 suspended</small></article>
+</div>
+<div class="owner-stats">
+<article><span>Sellers with listings</span><strong id="kSellers">0</strong></article><article><span>Buyers with orders</span><strong id="kBuyers">0</strong></article><article><span>Visible products</span><strong id="kListings">0</strong></article><article><span>Live now</span><strong id="kLive">0</strong></article><article><span>Current viewers</span><strong id="kViewers">0</strong></article>
+</div>
+<section class="owner-insights"><article class="panel"><h2>Revenue split</h2><p class="muted">Recorded demo orders, before costs</p><div class="split" aria-label="Revenue share"><div id="splitSeller" class="share-seller"></div><div id="splitVyro" class="share-vyro"></div></div><div class="split-label"><span><i class="share-seller"></i>Seller share</span><b id="splitSellerValue">Rs 0.00</b></div><div class="split-label"><span><i class="share-vyro"></i>VYRO commission</span><b id="splitVyroValue">Rs 0.00</b></div></article>
+<article class="panel"><h2>Infrastructure</h2><div class="system-row"><span>Preview access</span><b class="pill green">Protected</b></div><div class="system-row"><span>Payment processing</span><b class="pill amber">Demo only</b></div><div class="system-row"><span>Streaming relay</span><b id="relayStatus" class="pill amber">Not configured</b></div><div class="system-row"><span>Database</span><b id="dbPath">SQLite</b></div><p class="muted">Storage durability depends on the host's persistent disk. The dashboard does not verify it.</p></article></section>
+<nav class="owner-tabs" aria-label="Management sections"><button data-section="transactions" aria-current="page">Transactions</button><button data-section="accounts">Accounts</button><button data-section="listings">Products</button><button data-section="broadcasts">Broadcasts</button><button data-section="audit">Activity log</button></nav>
+<section id="transactions" class="manage-section panel"><div class="section-head"><div><h2>Transaction ledger</h2><p class="muted">Latest 250 demo orders · excludes actual payments</p></div><button id="downloadCsv" class="secondary">Export CSV ↓</button></div><label class="search-box">Search orders<input id="orderSearch" placeholder="Product or order ID"></label><div id="ownerOrders"></div></section>
+<section id="accounts" class="manage-section panel" hidden><div class="section-head"><div><h2>Manage accounts</h2><p class="muted">Latest 250 · Suspend access without deleting history.</p></div></div><label class="search-box">Search accounts<input id="userSearch" placeholder="Shop name, email, or user ID"></label><div id="ownerUsers"></div></section>
+<section id="listings" class="manage-section panel" hidden><div class="section-head"><div><h2>Manage products</h2><p class="muted">Latest 250 · Hidden listings cannot be purchased or broadcast.</p></div></div><label class="search-box">Search products<input id="listingSearch" placeholder="Product or shop name"></label><div id="ownerListings"></div></section>
+<section id="broadcasts" class="manage-section panel" hidden><div class="section-head"><div><h2>Active broadcasts</h2><p class="muted">End a test broadcast if moderation is necessary.</p></div></div><div id="ownerBroadcasts"></div></section>
+<section id="audit" class="manage-section panel" hidden><div class="section-head"><div><h2>Owner activity log</h2><p class="muted">Latest 100 recorded moderation and export actions</p></div></div><div id="ownerAudit"></div></section>
+<p class="owner-foot muted">Private test environment only. No real payments or subscription fees.</p>
+</div></main></body></html>
