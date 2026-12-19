@@ -1,4 +1,4 @@
-"""VYRO LIVE 11.0 — password-protected single-instance test service."""
+"""VYRO LIVE 12.0 — password-protected single-instance test service."""
 import csv, io, base64, hashlib, hmac, json, os, secrets, sqlite3, threading, time
 from contextlib import contextmanager
 from pathlib import Path
@@ -57,6 +57,14 @@ with db() as c:
         ("products","paused","INTEGER NOT NULL DEFAULT 0"),
         ("products","revision","INTEGER NOT NULL DEFAULT 0"),
         ("profiles","display_name","TEXT NOT NULL DEFAULT ''"),
+        ("products","category","TEXT NOT NULL DEFAULT 'Other'"),
+        ("products","description","TEXT NOT NULL DEFAULT ''"),
+        ("orders","quantity","INTEGER NOT NULL DEFAULT 1"),
+        ("orders","unit_price","INTEGER"),
+        ("orders","checkout_id","TEXT"),
+        ("orders","demo_recipient","TEXT"),
+        ("orders","demo_address","TEXT"),
+        ("orders","demo_area","TEXT"),
     ):
         if column not in [r["name"] for r in c.execute(f"PRAGMA table_info({table})")]:
             c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
@@ -71,6 +79,11 @@ with db() as c:
     c.execute("""INSERT INTO order_events(order_id,status,created_at)
         SELECT id,delivery_status,created_at FROM orders o
         WHERE NOT EXISTS(SELECT 1 FROM order_events WHERE order_id=o.id)""")
+    c.execute("UPDATE orders SET unit_price=amount WHERE unit_price IS NULL")
+    c.execute("""CREATE TABLE IF NOT EXISTS checkouts(
+        uid INTEGER NOT NULL, request_key TEXT NOT NULL,
+        fingerprint TEXT NOT NULL, receipt TEXT NOT NULL,
+        PRIMARY KEY(uid,request_key))""")
     c.execute("DELETE FROM sessions WHERE expires<=?", (int(time.time()),))
 
 class Problem(Exception):
@@ -89,14 +102,27 @@ def clean(value, limit, minimum=1):
     require(minimum <= len(value) <= limit, f"Text must contain {minimum}–{limit} characters")
     return value
 
+CATEGORIES=("Electronics","Fashion","Beauty","Home & Living","Sports & Outdoors","Food & Grocery","Kids & Baby","Other")
+def category(value):
+    require(value in CATEGORIES,"Select a valid category")
+    return value
+
+def decode_photo(img):
+    require(isinstance(img,str) and len(img)<=300000,"Photo is too large")
+    try: raw=base64.b64decode(img,validate=True)
+    except Exception: raise Problem("Invalid photo")
+    require(len(raw)<=225000 and raw.startswith(b"\xff\xd8") and raw.endswith(b"\xff\xd9"),"Upload a JPEG product photo")
+    return raw
+
 def shop_name(c, uid):
     row=c.execute("SELECT shop FROM profiles WHERE uid=?", (uid,)).fetchone()
     return row["shop"] if row else f"Seller {uid}"
 
 def product_list(c, uid, only=None):
-    sql = """SELECT p.id,p.uid AS seller,p.name,p.price,p.stock,p.hidden,p.paused,p.revision,
+    sql = """SELECT p.id,p.uid AS seller,p.name,p.price,p.stock,p.hidden,p.paused,p.revision,p.category,p.description,
              COALESCE(pr.shop,'Seller '||p.uid) AS shop,COALESCE(pr.bio,'') AS bio,
-             (p.hidden=0 AND p.paused=0 AND u.suspended=0 AND EXISTS(SELECT 1 FROM photos WHERE pid=p.id)) AS has_photo,
+             ((p.hidden=0 AND p.paused=0 AND u.suspended=0) AND EXISTS(SELECT 1 FROM photos WHERE pid=p.id)) AS has_photo,
+             EXISTS(SELECT 1 FROM photos WHERE pid=p.id) AS photo_exists,
              (SELECT COUNT(*) FROM likes WHERE pid=p.id) AS likes,
              EXISTS(SELECT 1 FROM likes WHERE pid=p.id AND uid=?) AS liked,
              EXISTS(SELECT 1 FROM follows WHERE seller=p.uid AND uid=?) AS following
@@ -252,13 +278,9 @@ def route(path, post, d, session):
         if path=="/api/products" and post:
             name=clean(d.get("name"),120); price=d.get("price"); stock=d.get("stock")
             require(type(price)==int and 0<price<=100000000 and type(stock)==int and 0<stock<=100000,"Enter valid price and stock")
-            img=d.get("photo",""); raw=None
-            if img:
-                require(isinstance(img,str) and len(img)<=300000,"Photo is too large")
-                try: raw=base64.b64decode(img,validate=True)
-                except Exception: raise Problem("Invalid photo")
-                require(len(raw)<=225000 and raw.startswith(b"\xff\xd8") and raw.endswith(b"\xff\xd9"),"Upload a JPEG product photo")
-            pid=c.execute("INSERT INTO products(uid,name,price,stock) VALUES(?,?,?,?)",(uid,name,price,stock)).lastrowid
+            img=d.get("photo",""); raw=decode_photo(img) if img else None
+            cat=category(d.get("category","Other")); desc=clean(d.get("description",""),1000,0)
+            pid=c.execute("INSERT INTO products(uid,name,price,stock,category,description) VALUES(?,?,?,?,?,?)",(uid,name,price,stock,cat,desc)).lastrowid
             if raw: c.execute("INSERT INTO photos(pid,jpeg) VALUES(?,?)",(pid,raw))
             return {"ok":True,"id":pid}
         if path=="/api/product/edit" and post:
@@ -271,7 +293,14 @@ def route(path, post, d, session):
             p=c.execute("SELECT * FROM products WHERE id=? AND uid=?",(pid,uid)).fetchone()
             require(p,"Your listing was not found",404)
             require(p["revision"]==rev,"This listing changed. Refresh Studio and try again.",409)
-            c.execute("UPDATE products SET name=?,price=?,stock=?,revision=revision+1 WHERE id=?",(name,price,stock,pid))
+            cat=category(d.get("category",p["category"])); desc=clean(d.get("description",p["description"]),1000,0)
+            mode=d.get("photo_mode","keep")
+            require(mode in ("keep","remove","replace"),"Invalid photo action")
+            if mode=="remove": c.execute("DELETE FROM photos WHERE pid=?",(pid,))
+            if mode=="replace":
+                raw=decode_photo(d.get("photo"))
+                c.execute("INSERT INTO photos(pid,jpeg) VALUES(?,?) ON CONFLICT(pid) DO UPDATE SET jpeg=excluded.jpeg",(pid,raw))
+            c.execute("UPDATE products SET name=?,price=?,stock=?,category=?,description=?,revision=revision+1 WHERE id=?",(name,price,stock,cat,desc,pid))
             return {"ok":True}
         if path=="/api/product/pause" and post:
             pid=d.get("id"); paused=d.get("paused")
@@ -301,11 +330,52 @@ def route(path, post, d, session):
             require(d.get("expected_price",p["price"])==p["price"],"Price changed. Refresh the marketplace before purchasing.",409)
             c.execute("UPDATE products SET stock=stock-1,revision=revision+1 WHERE id=?",(p["id"],))
             commission=(p["price"]*5+50)//100
-            order=c.execute("INSERT INTO orders(buyer,seller,product,amount,commission,created_at) VALUES(?,?,?,?,?,?)",(uid,p["uid"],p["name"],p["price"],commission,now)).lastrowid
+            order=c.execute("INSERT INTO orders(buyer,seller,product,amount,commission,created_at,quantity,unit_price) VALUES(?,?,?,?,?,?,1,?)",(uid,p["uid"],p["name"],p["price"],commission,now,p["price"])).lastrowid
             c.execute("INSERT INTO order_events(order_id,status,created_at) VALUES(?,?,?)",(order,"placed",now))
             return {"ok":True,"order":order,"amount":p["price"],"commission":commission}
+        if path=="/api/checkout" and post:
+            key=clean(d.get("key"),64,16)
+            require(all(ch in "0123456789abcdef-" for ch in key),"Invalid checkout key")
+            items=d.get("items")
+            require(isinstance(items,list) and 1<=len(items)<=25,"Cart must contain between 1 and 25 products")
+            lines=[]; ids=set()
+            for item in items:
+                require(isinstance(item,dict),"Invalid cart line")
+                pid=item.get("id"); qty=item.get("quantity"); price=item.get("expected_price")
+                require(type(pid)==int and pid>0 and type(qty)==int and 1<=qty<=99 and type(price)==int and 0<price<=100000000,"Invalid quantity or price")
+                require(pid not in ids,"Duplicate cart product")
+                ids.add(pid);lines.append((pid,qty,price))
+            lines.sort()
+            require(d.get("demo_only") is True,"Confirm that this is a simulated checkout")
+            # Delivery information is explicitly fictional, not real customer information.
+            recipient=clean(d.get("recipient"),80); address=clean(d.get("address"),180); area=clean(d.get("area"),80)
+            fingerprint=hashlib.sha256(json.dumps([lines,recipient,address,area],ensure_ascii=False).encode()).hexdigest()
+            c.execute("BEGIN IMMEDIATE")
+            require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0",(uid,)).fetchone(),"Account unavailable",403)
+            prior=c.execute("SELECT fingerprint,receipt FROM checkouts WHERE uid=? AND request_key=?",(uid,key)).fetchone()
+            if prior:
+                require(hmac.compare_digest(prior["fingerprint"],fingerprint),"Checkout key already used with different details",409)
+                return json.loads(prior["receipt"])
+            verified=[]
+            for pid,qty,price in lines:
+                p=c.execute("SELECT p.* FROM products p JOIN users u ON p.uid=u.id WHERE p.id=? AND p.hidden=0 AND p.paused=0 AND u.suspended=0",(pid,)).fetchone()
+                require(p and p["uid"]!=uid,"A cart product is unavailable or belongs to you.",409)
+                require(p["price"]==price,"A price changed. Refresh your cart and review before buying.",409)
+                require(p["stock"]>=qty,"Insufficient stock for "+p["name"]+". Refresh your cart.",409)
+                verified.append((p,qty))
+            checkout_id=secrets.token_hex(8)
+            result={"ok":True,"checkout":checkout_id,"orders":[],"amount":0,"commission":0}
+            for p,qty in verified:
+                amount=p["price"]*qty; commission=(amount*5+50)//100
+                c.execute("UPDATE products SET stock=stock-?,revision=revision+1 WHERE id=?",(qty,p["id"]))
+                oid=c.execute("""INSERT INTO orders(buyer,seller,product,amount,commission,created_at,quantity,unit_price,checkout_id,demo_recipient,demo_address,demo_area)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",(uid,p["uid"],p["name"],amount,commission,now,qty,p["price"],checkout_id,recipient,address,area)).lastrowid
+                c.execute("INSERT INTO order_events(order_id,status,created_at) VALUES(?,?,?)",(oid,"placed",now))
+                result["orders"].append(oid);result["amount"]+=amount;result["commission"]+=commission
+            c.execute("INSERT INTO checkouts(uid,request_key,fingerprint,receipt) VALUES(?,?,?,?)",(uid,key,fingerprint,json.dumps(result)))
+            return result
         if path=="/api/orders" and not post:
-            rows=[dict(r) for r in c.execute("""SELECT o.id,o.product,o.amount,o.commission,o.created_at,o.delivery_status,o.updated_at,
+            rows=[dict(r) for r in c.execute("""SELECT o.id,o.product,o.amount,o.commission,o.created_at,o.delivery_status,o.updated_at,o.quantity,o.unit_price,o.checkout_id,o.demo_recipient,o.demo_address,o.demo_area,
                 CASE WHEN o.seller=? THEN 'Sale' ELSE 'Purchase' END AS role,
                 COALESCE(pr.shop,'Seller '||o.seller) AS shop
                 FROM orders o LEFT JOIN profiles pr ON pr.uid=o.seller WHERE o.buyer=? OR o.seller=? ORDER BY o.id DESC""",(uid,uid,uid))]
@@ -382,10 +452,10 @@ def owner_overview():
             (SELECT COUNT(*) FROM orders WHERE seller=u.id) AS sales,
             (SELECT COUNT(*) FROM orders WHERE buyer=u.id) AS purchases
             FROM users u LEFT JOIN profiles pr ON pr.uid=u.id ORDER BY u.id DESC LIMIT 250""")]
-        listings=[dict(r) for r in c.execute("""SELECT p.id,p.name,p.price,p.stock,p.hidden,p.paused,p.revision,p.uid AS seller,u.suspended,
+        listings=[dict(r) for r in c.execute("""SELECT p.id,p.name,p.price,p.stock,p.hidden,p.paused,p.revision,p.category,p.description,p.uid AS seller,u.suspended,
             COALESCE(pr.shop,'Seller '||p.uid) AS shop FROM products p JOIN users u ON u.id=p.uid
             LEFT JOIN profiles pr ON pr.uid=p.uid ORDER BY p.id DESC LIMIT 250""")]
-        orders=[dict(r) for r in c.execute("""SELECT id,buyer,seller,product,amount,commission,created_at,delivery_status,updated_at
+        orders=[dict(r) for r in c.execute("""SELECT id,buyer,seller,product,amount,commission,created_at,delivery_status,updated_at,quantity,unit_price,checkout_id
             FROM orders ORDER BY id DESC LIMIT 250""")]
         audit=[dict(r) for r in c.execute("SELECT id,action,target,created_at FROM owner_audit ORDER BY id DESC LIMIT 100")]
         storage=dict(c.execute("SELECT identifier,created_at FROM storage_meta WHERE id=1").fetchone())
@@ -404,11 +474,11 @@ def csv_cell(value):
 def owner_export():
     out=io.StringIO(newline="")
     writer=csv.writer(out)
-    writer.writerow(["Demo order ID","Date UTC","Buyer ID","Seller ID","Product","Gross MUR","Commission MUR","Seller share MUR","Delivery status"])
+    writer.writerow(["Demo order ID","Date UTC","Buyer ID","Seller ID","Product","Gross MUR","Commission MUR","Seller share MUR","Delivery status","Quantity","Unit price MUR","Checkout reference"])
     with db() as c:
         for r in c.execute("SELECT * FROM orders ORDER BY id DESC LIMIT 10000"):
             stamp=datetime.fromtimestamp(r["created_at"],timezone.utc).isoformat() if r["created_at"] else ""
-            writer.writerow([r["id"],stamp,r["buyer"],r["seller"],csv_cell(r["product"]),f'{r["amount"]/100:.2f}',f'{r["commission"]/100:.2f}',f'{(r["amount"]-r["commission"])/100:.2f}',r["delivery_status"]])
+            writer.writerow([r["id"],stamp,r["buyer"],r["seller"],csv_cell(r["product"]),f'{r["amount"]/100:.2f}',f'{r["commission"]/100:.2f}',f'{(r["amount"]-r["commission"])/100:.2f}',r["delivery_status"],r["quantity"],f'{r["unit_price"]/100:.2f}',r["checkout_id"] or ""])
         owner_audit(c,"Export demo transactions","Latest 10000 orders maximum")
     return ("text/csv; charset=utf-8",out.getvalue().encode("utf-8-sig"))
 
@@ -498,5 +568,5 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(500,{"error":"Server error. Try again."})
 if __name__=="__main__":
     port=int(os.environ.get("PORT","8000"))
-    print(f"VYRO LIVE 11.0 private test listening on {port}",flush=True)
+    print(f"VYRO LIVE 12.0 private test listening on {port}",flush=True)
     ThreadingHTTPServer(("0.0.0.0",port),Handler).serve_forever()
