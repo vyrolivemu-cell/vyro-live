@@ -97,7 +97,7 @@ function render(){
  const sellerPercent=m.gross?m.seller_share/m.gross*100:0,vyroPercent=m.gross?m.commission/m.gross*100:0;
  $("splitSeller").style.width=sellerPercent+"%";$("splitVyro").style.width=vyroPercent+"%";
  txt("splitSellerValue",money(m.seller_share));txt("splitVyroValue",money(m.commission));
- txt("relayStatus",snapshot.relayConfigured?"Configured · unverified":"Not configured");$("relayStatus").className="pill "+(snapshot.relayConfigured?"green":"amber");
+ txt("relayStatus",snapshot.relaySettingsError?"Check settings":snapshot.relayConfigured?((snapshot.relayProvider||"TURN")+" · configured, unverified"):"Not configured");$("relayStatus").className="pill "+(snapshot.relayConfigured?"green":"amber");
  txt("dbPath","SQLite · "+snapshot.databaseDirectory);txt("storageId",snapshot.storage.identifier);txt("storageDate",date(snapshot.storage.created_at));
  renderOrders();renderUsers();renderListings();renderBroadcasts();renderAudit();
 }

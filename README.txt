@@ -1,23 +1,43 @@
-VYRO LIVE 12.0 — product categories, shopping cart & demo checkout
+VYRO LIVE 14.0 — Cloudflare Realtime TURN relay
 19 December 2026 | PRIVATE TEST ONLY | Mauritius, MUR
 
-BEFORE UPGRADING
-Free Render hosting can discard demo data after deployments and restarts.
-If you want to keep a transaction report, export the Version 11 Owner Dashboard
-CSV before upgrading. It is not a complete database backup. Keep your prior ZIP.
-Do not upload databases, passwords, real credentials or customer data to GitHub.
+PHASE 13 COMPLETE: Existing paid Render service and 1 GB /data disk.
+Keep the disk attached at /data. Do not change VYRO_DB or delete the disk.
+Current database ID was verified across a restart. Retain prior ZIP.
+End all test broadcasts before deploying. Never upload keys, passwords,
+database files or real customer information to the public GitHub repository.
 
-DEPLOY V12 (no Python installation on laptop)
-1. End any live test broadcasts. Extract this ZIP to a new folder.
-2. Existing vyro-live GitHub repository > Add file > Upload files.
-   Select all 11 extracted files (not ZIP and not enclosing folder).
-   Upload them directly into the existing main branch root, one commit.
-   Commit message: VYRO LIVE Version 12.0 upgrade
-3. Wait for Render green Live deployment. Keep environment variables unchanged,
-   including VYRO_TEST_PASSWORD, VYRO_OWNER_PASSWORD, VYRO_DB and relay settings.
-4. Open https://vyro-live-2lvj.onrender.com/ and press Ctrl+F5. Check version 12.0.
-   If previous demo data disappeared, register test seller/buyer accounts again.
-5. Owner dashboard remains at https://vyro-live-2lvj.onrender.com/owner.
+DEPLOY V14
+1. Extract ZIP to a fresh folder, select all 11 files inside the folder.
+   GitHub vyrolivemu-cell/vyro-live > Add file > Upload files.
+   Commit directly to main: VYRO LIVE Version 14.0 upgrade.
+2. Wait for green Live in Render. Existing database and schema are unchanged.
+   Refresh VYRO (Ctrl+F5) and verify version 14.0 and existing product.
+3. Cloudflare dashboard > Realtime > TURN Server > Create key (VYRO LIVE).
+   Save the key ID and secret privately. Never paste them in ChatGPT or GitHub.
+4. Render > vyro-live > Environment > Add variables:
+   VYRO_CF_TURN_KEY_ID = Cloudflare TURN key ID
+   VYRO_CF_TURN_SECRET = Cloudflare TURN key secret (full value)
+   Save both together; leave preview and owner passwords, VYRO_DB and disk unchanged.
+   The older VYRO_TURN_URLS / VYRO_TURN_SECRET must be absent when using Cloudflare.
+   STUN-only configurations may be retained. Do not share screenshots of values.
+5. Wait for Live; refresh owner dashboard. Infrastructure indicates Cloudflare
+   configured, unverified. This confirms settings only, not connectivity.
+6. Laptop: sign in seller, Studio > broadcast title, select product, Go live.
+   Phone: Wi-Fi off, 5G on, sign in as buyer, Live > Watch live. Unmute if desired.
+   Check real moving video/audio. Stop both sessions when finished.
+   If relay settings are incomplete or API request fails a clear error is shown.
+   Verify same database ID and product after deploy.
+
+The backend requests expiring credentials from Cloudflare after app sign-in.
+Key material remains on Render. Credentials last 2 hours; cached for 1 hour
+per signed-in account. The preview allows at most 200 cached users and four
+viewers per broadcast. Not a production-scale media architecture or billing cap.
+Standard WebRTC ICE selects a direct path when possible, relay when necessary.
+Cloudflare includes 1,000 GB/month across Realtime services, then usage charges.
+Monitor provider analytics and stop test broadcasts after use.
+Docs: https://developers.cloudflare.com/realtime/turn/generate-credentials/
+Pricing: https://developers.cloudflare.com/realtime/sfu/platform/pricing/
 
 FEATURES
 - Seller Studio product categories: Electronics, Fashion, Beauty, Home & Living,
@@ -74,20 +94,17 @@ SQLite default /data/vyro.db, with schema migration when the same file is reused
 Durable storage on Render requires a paid instance and writable persistent disk
 mounted at /data or migration to a suitable external durable database.
 https://render.com/docs/disks
-No paid plan, disk, backups or payment provider configured by this package.
+Paid hosting and the disk are managed in Render, not by this package.
+No separate database backup/restore or real payment provider is provided.
 Do not invite real customers until production security, privacy, data retention,
 backups, payment approval/integration, tax, refunds, deliveries and support have
 been evaluated. Preview uses 5% commission, free registration, no subscriptions.
 Live video remains limited to four viewers in the single-instance WebRTC test.
-Cross-network TURN relay requires provision and browser verification.
+Cross-network TURN support requires a valid provisioned key and real browser verification.
 
 VALIDATION
-Local automated HTTP/API tests passed for Version 8/9 schema migration, seller,
-buyer, photos, product edit, owner authentication/moderation, test broadcasting
-signaling, inventory, order tracking and CSV. New tests passed for categories,
-photo replacement/removal, checkout atomicity, stale prices, insufficient stock,
-multi-seller purchases, repeat/concurrent idempotent checkout, delivery details
-visibility, and repeat checkout after restart with the same database. JavaScript
-syntax and HTML element references checked. The local browser executable was
-unavailable, so actual Version 12 UI must be verified on the laptop and phone.
-This is a private preview only; not a commercial security audit.
+The existing marketplace, checkout and owner tests are run against this
+release. Mocked Cloudflare API tests check secure credential retrieval, caching,
+invalid settings, provider failure and auth. Only a real laptop/phone test
+can verify Cloudflare network connectivity. No live Cloudflare API or actual
+media connection was tested locally; no real payment integration.

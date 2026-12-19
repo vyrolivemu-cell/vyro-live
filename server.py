@@ -1,9 +1,11 @@
-"""VYRO LIVE 12.0 — password-protected single-instance test service."""
+"""VYRO LIVE 14.0 — password-protected single-instance test service."""
 import csv, io, base64, hashlib, hmac, json, os, secrets, sqlite3, threading, time
 from contextlib import contextmanager
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
+from urllib.request import Request, build_opener, HTTPRedirectHandler
+import re
 from datetime import datetime, timezone
 
 ROOT = Path(__file__).resolve().parent
@@ -18,7 +20,11 @@ OWNER_ENABLED = 16 <= len(OWNER_SECRET) <= 256 and OWNER_SECRET != ACCESS
 STUN = [x.strip() for x in os.environ.get("VYRO_STUN_URLS", "").split(",") if x.strip()]
 TURN = [x.strip() for x in os.environ.get("VYRO_TURN_URLS", "").split(",") if x.strip()]
 TURN_SECRET = os.environ.get("VYRO_TURN_SECRET", "")
-if bool(TURN) != bool(TURN_SECRET):
+CF_KEY_ID = os.environ.get("VYRO_CF_TURN_KEY_ID", "").strip()
+CF_SECRET = os.environ.get("VYRO_CF_TURN_SECRET", "").strip()
+CF_REQUESTED = bool(CF_KEY_ID or CF_SECRET)
+CF_READY = bool(re.fullmatch(r"[0-9a-fA-F]{32}", CF_KEY_ID) and CF_SECRET and not (TURN or TURN_SECRET))
+if bool(TURN) != bool(TURN_SECRET) and not CF_REQUESTED:
     raise RuntimeError("Set both VYRO_TURN_URLS and VYRO_TURN_SECRET, or neither")
 
 @contextmanager
@@ -132,14 +138,81 @@ def product_list(c, uid, only=None):
     else: sql+=" WHERE p.hidden=0 AND p.paused=0 AND u.suspended=0"
     return [dict(r) for r in c.execute(sql+" ORDER BY p.id DESC LIMIT 100",params)]
 
+# Cloudflare credentials are issued only after marketplace sign-in.
+# Never return, log, or store the long-lived TURN key secret in the database.
+class NoTurnRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+turn_client = build_opener(NoTurnRedirect())
+turn_cache = {}
+turn_cache_lock = threading.Lock()
+turn_retry_after = 0
+
+def cloudflare_ice(uid):
+    global turn_retry_after
+    with turn_cache_lock:
+        now = time.monotonic()
+        for k, (expiry, _) in list(turn_cache.items()):
+            if expiry <= now:
+                del turn_cache[k]
+        if uid in turn_cache:
+            return turn_cache[uid][1]
+        require(now >= turn_retry_after, "Streaming relay temporarily unavailable. Try again shortly.", 503)
+        # Bound issuance during the private preview; each cached credential is reused.
+        require(len(turn_cache) < 200, "Private relay test capacity reached. Try again later.", 429)
+        url = f"https://rtc.live.cloudflare.com/v1/turn/keys/{CF_KEY_ID}/credentials/generate-ice-servers"
+        req = Request(url, data=json.dumps({"ttl": 7200, "customIdentifier": f"vyro-{uid}"}).encode(),
+                      headers={"Authorization": "Bearer " + CF_SECRET, "Content-Type": "application/json"},
+                      method="POST")
+        try:
+            with turn_client.open(req, timeout=7) as res:
+                raw = res.read(65537)
+            if len(raw) > 65536:
+                raise ValueError("Response too large")
+            result = json.loads(raw)
+            valid = []
+            has_turn = False
+            for entry in result["iceServers"]:
+                urls = entry["urls"]
+                if isinstance(urls, str):
+                    urls = [urls]
+                if not isinstance(urls, list) or len(urls) > 16:
+                    raise ValueError("Invalid server list")
+                stun = [u for u in urls if isinstance(u, str) and re.fullmatch(r"stun:stun\.cloudflare\.com:(?:3478|443)", u)]
+                relays = [u for u in urls if isinstance(u, str) and re.fullmatch(r"turns?:turn\.cloudflare\.com:(?:3478|443|80|5349)(?:\?transport=(?:udp|tcp))?", u)]
+                if stun:
+                    valid.append({"urls": stun})
+                if relays:
+                    username, credential = entry["username"], entry["credential"]
+                    if not all(isinstance(v, str) and 0 < len(v) <= 512 for v in (username, credential)):
+                        raise ValueError("Invalid relay credential")
+                    if username == CF_SECRET or credential == CF_SECRET:
+                        raise ValueError("Invalid credential")
+                    valid.append({"urls": relays, "username": username, "credential": credential})
+                    has_turn = True
+            if not has_turn:
+                raise ValueError("No usable TURN relay")
+        except Exception:
+            # Do not expose provider responses, API headers or key material.
+            turn_retry_after = time.monotonic() + 10
+            raise Problem("Streaming relay unavailable. Ask the owner to verify Cloudflare TURN settings and try again.", 503)
+        answer = {"iceServers": STUN and [{"urls": STUN}] + valid or valid,
+                  "relayConfigured": True, "relayProvider": "Cloudflare"}
+        turn_cache[uid] = (time.monotonic() + 3600, answer)
+        return answer
+
 def ice_config(uid):
+    if CF_REQUESTED:
+        require(CF_READY, "Streaming relay settings incomplete. Ask the owner to check Render environment variables.", 503)
+        return cloudflare_ice(uid)
     servers=[]
     if STUN: servers.append({"urls":STUN})
     if TURN:
         username=f"{int(time.time())+7200}:{uid}"
         credential=base64.b64encode(hmac.new(TURN_SECRET.encode(), username.encode(), hashlib.sha1).digest()).decode()
         servers.append({"urls":TURN,"username":username,"credential":credential})
-    return {"iceServers":servers,"relayConfigured":bool(TURN)}
+    return {"iceServers":servers,"relayConfigured":bool(TURN),"relayProvider":"Custom TURN" if TURN else ""}
 
 rooms={}
 lock=threading.RLock()
@@ -464,7 +537,7 @@ def owner_overview():
         active=[{"id":rid,"title":r["title"],"seller":r["owner"],"shop":r["shop"],"product":r["product"],"viewers":len(r["members"])} for rid,r in rooms.items()]
     return {"metrics":{**sums,**counts,"seller_share":sums["gross"]-sums["commission"],"live":len(active),
         "viewers":sum(x["viewers"] for x in active)},"users":users,"listings":listings,"orders":orders,"broadcasts":active,"audit":audit,
-        "relayConfigured":bool(TURN),"databaseDirectory":str(DB.parent),"storage":storage,"limit":250}
+        "relayConfigured":CF_READY or (not CF_REQUESTED and bool(TURN)),"relayProvider":"Cloudflare" if CF_READY else ("Custom TURN" if TURN and not CF_REQUESTED else ""),"relaySettingsError":CF_REQUESTED and not CF_READY,"databaseDirectory":str(DB.parent),"storage":storage,"limit":250}
 
 def csv_cell(value):
     if isinstance(value,str) and value.lstrip().startswith(("=","+","-","@")): return "'"+value
@@ -568,5 +641,5 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(500,{"error":"Server error. Try again."})
 if __name__=="__main__":
     port=int(os.environ.get("PORT","8000"))
-    print(f"VYRO LIVE 12.0 private test listening on {port}",flush=True)
+    print(f"VYRO LIVE 14.0 private test listening on {port}",flush=True)
     ThreadingHTTPServer(("0.0.0.0",port),Handler).serve_forever()
