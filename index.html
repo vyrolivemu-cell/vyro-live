@@ -1,118 +1,58 @@
-<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>VYRO LIVE</title><link rel="icon" href="data:,"><style>body{background:#14121c;color:#fff;font:16px system-ui;max-width:850px;margin: auto;padding:24px}h1{letter-spacing:3px}em{color:#bc96ff}section{background:#242130;padding:20px;border-radius:16px;margin:16px 0}input,button{font:inherit;padding:10px;margin:5px;border-radius:8px;border:0}button{background:#8548ed;color:white;cursor:pointer}small{color:#ccc}input,select{max-width:100%;box-sizing:border-box}button:disabled{opacity:.5;cursor:not-allowed}.status{padding:10px 12px;border-radius:8px;background:#17151f;color:#e0d5fa;min-height:1.3em}.status[data-error="true"]{color:#ffb6bc}#accountState{font-weight:600}article{border-bottom:1px solid #555;padding:12px}</style><h1>VYRO <em>LIVE</em></h1><p>Free registration · No subscriptions · 5% commission</p><small>Private test version 8.1 — all purchases simulated.</small><section><h2>Account</h2><p id="accountState">Not signed in</p><input id=email type=email placeholder=Email autocomplete="email"><input id=pw type=password autocomplete="current-password" placeholder="Password (10+ characters)"><button onclick="auth('register')">Register</button><button onclick="auth('login')">Sign in</button><button onclick="logout()">Sign out</button><p id="msg" class="status" role="status" aria-live="polite">Register a test account or sign in.</p></section><section><h2>Seller studio</h2><input id=name placeholder="Product name"><input id=price type=number min=0.01 step=.01 placeholder="Price MUR"><input id=stock type=number min=1 placeholder=Stock><button onclick="publish()">Publish</button><p id="sellerMsg" class="status" role="status" aria-live="polite">Sign in before publishing a product.</p></section><section><h2>Marketplace</h2><button onclick="refresh()">Refresh</button><div id=market></div></section><section><h2>Live shopping — local test</h2><input id="titleLive" placeholder="Broadcast title"><select id="featured"></select><button onclick="run(startLive)">Start camera & broadcast</button><button onclick="run(stopLive)">Leave / end</button><button onclick="run(listLive)">Find live sellers</button><div id="rooms"></div><video id="videoLive" autoplay playsinline controls style="width:100%;max-height:420px;background:#000"></video><div id="liveStatus"></div><button id="liveBuy" hidden>Demo buy featured product</button><div id="chatLive"></div><input id="chatInput" placeholder="Live comment"><button onclick="run(sendChat)">Send</button></section><section><h2>My transactions</h2><div id=orders></div></section><p id="generalMsg" class="status" role="status" aria-live="polite"></p><a style="color:#c5aaff" href="/previous-demo.html">Previous live shopping visual prototype</a><script>
-let token = '';
-const $ = id => document.getElementById(id);
-const money = n => 'Rs ' + (n / 100).toFixed(2);
-
-async function api(path, data) {
-  const headers = {'Content-Type': 'application/json', 'X-Vyro-Token': token};
-  const response = await fetch('/api/' + path, {
-    method: data === undefined ? 'GET' : 'POST',
-    credentials: 'same-origin',
-    headers,
-    body: data === undefined ? undefined : JSON.stringify(data)
-  });
-  let result;
-  try { result = await response.json(); }
-  catch {
-    if (response.status === 401) throw Error('Private preview access expired. Reload this page and sign in.');
-    throw Error('The server returned an unexpected response. Please try again.');
-  }
-  if (!response.ok) throw Error(result.error || 'Request failed (' + response.status + ')');
-  return result;
-}
-
-function status(id, message, error = false) {
-  $(id).textContent = message;
-  $(id).dataset.error = String(error);
-}
-
-async function run(action, target = 'generalMsg', success = 'Done.') {
-  status(target, 'Please wait…');
-  try {
-    await action();
-    status(target, success);
-  } catch (e) {
-    status(target, e.message || 'Something went wrong. Please try again.', true);
-  }
-}
-
-function auth(mode) {
-  return run(async () => {
-    const email = $('email').value.trim();
-    const password = $('pw').value;
-    if (!email || !$('email').checkValidity()) throw Error('Enter a valid email address.');
-    if (password.length < 10) throw Error('Your password must have at least 10 characters.');
-    await stopLive();
-    token = (await api(mode, {email, password})).token;
-    $('pw').value = '';
-    $('accountState').textContent = 'Signed in as ' + email;
-    status('sellerMsg', 'You can now publish a product.');
-    await refresh();
-  }, 'msg', mode === 'register' ? 'Account created. You are signed in.' : 'Signed in successfully.');
-}
-
-function logout() {
-  return run(async () => {
-    await stopLive();
-    if (token) await api('logout', {});
-    token = '';
-    $('pw').value = '';
-    $('accountState').textContent = 'Not signed in';
-    status('sellerMsg', 'Sign in before publishing a product.');
-    await refresh();
-  }, 'msg', 'Signed out.');
-}
-
-function publish() {
-  return run(async () => {
-    if (!token) throw Error('Sign in before publishing a product.');
-    const name = $('name').value.trim();
-    const price = Math.round(Number($('price').value) * 100);
-    const stock = Number($('stock').value);
-    if (!name || !Number.isInteger(price) || price <= 0 || !Number.isInteger(stock) || stock < 1)
-      throw Error('Enter a product name, positive price and whole-number stock quantity.');
-    await api('products', {name, price, stock});
-    $('name').value = $('price').value = $('stock').value = '';
-    await refresh();
-  }, 'sellerMsg', 'Product published successfully. It is now in the marketplace.');
-}
-
-async function refresh() {
-  const products = await api('products');
-  $('market').replaceChildren();
-  for (const p of products) {
-    const a = document.createElement('article');
-    a.textContent = p.name + ' · ' + money(p.price) + ' · Stock ' + p.stock + ' ';
-    const b = document.createElement('button');
-    b.textContent = 'Demo buy';
-    b.disabled = !p.stock;
-    b.onclick = () => run(async () => {
-      await api('buy', {id: p.id});
-      await refresh();
-    }, 'generalMsg', 'Demo order recorded. No money was collected.');
-    a.append(b);
-    $('market').append(a);
-  }
-  $('orders').replaceChildren();
-  const selected = $('featured').value;
-  $('featured').replaceChildren();
-  if (token) {
-    for (const p of await api('mine')) {
-      const option = document.createElement('option');
-      option.value = p.id;
-      option.textContent = p.name;
-      $('featured').append(option);
-    }
-    if (Array.from($('featured').options).some(option => option.value === selected)) $('featured').value = selected;
-    for (const o of await api('orders')) {
-      const a = document.createElement('article');
-      a.textContent = o.role + ' · ' + o.product + ' · ' + money(o.amount) +
-        ' · Commission ' + money(o.commission) +
-        (o.role === 'Sale' ? ' · Seller share ' + money(o.amount - o.commission) : '');
-      $('orders').append(a);
-    }
-  }
-}
-refresh().catch(e => status('generalMsg', e.message, true));
-</script>
-<script src="/live.js"></script>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#11111b"><title>VYRO LIVE | Live shopping</title>
+<link rel="stylesheet" href="/styles.css"><link rel="icon" href="data:,">
+<script defer src="/app.js"></script><script defer src="/live.js"></script>
+</head>
+<body>
+<div class="shell">
+<aside class="sidebar"><a class="logo" href="#" data-nav="discover">VYRO<span>LIVE</span></a><nav class="side-nav" aria-label="Main navigation">
+<button data-nav="discover" aria-current="page"><span class="navicon">⌂</span> Explore</button>
+<button data-nav="live"><span class="navicon">◉</span> Live</button>
+<button data-nav="studio"><span class="navicon">＋</span> Studio</button>
+<button data-nav="orders"><span class="navicon">▤</span> Orders</button>
+<button data-nav="account"><span class="navicon">●</span> Account</button>
+</nav><div class="side-footer"><span class="dot"></span> Private preview 9.0<br> Mauritius · MUR</div></aside>
+<div class="main">
+<header class="topbar"><a class="logo mobile-logo" href="#" data-nav="discover">VYRO<span>LIVE</span></a><p class="desktop-title" id="desktopTitle">Explore</p><button class="accountLink" data-nav="account"><span class="avatar" id="avatar">V</span><span id="accountLabel">Sign in</span></button></header>
+<main>
+<div class="preview-line"><span class="dot"></span> Private test · No real payments <span class="version">9.0</span></div>
+<div id="globalStatus" class="notice" hidden role="status" aria-live="polite"></div>
+<section class="view" id="discover">
+<div class="headline"><div><p class="eyebrow">SHOP DIFFERENTLY</p><h1>Discover something good.</h1></div><button class="quiet" id="refresh">Refresh</button></div>
+<div class="feature"><div><div class="live-label"><span class="dot"></span> LIVE SHOPPING</div><h2>See it live.<br>Make it yours.</h2><p>Meet sellers, discover products and shop in real time.</p><button class="primary" data-nav="live">Explore live sellers <span>↗</span></button></div><div class="feature-art" aria-hidden="true"><div class="orb"></div><div class="playmark">▶</div><div class="rings"></div></div></div>
+<div class="section-head"><h2>Marketplace</h2><span id="productCount" class="muted"></span></div>
+<label class="search"><span>⌕</span><input id="search" placeholder="Search products or sellers" aria-label="Search products or sellers"></label>
+<div class="filters" role="group" aria-label="Marketplace filter"><button class="active" data-filter="all">All products</button><button data-filter="following">Following</button><button data-filter="liked">Liked</button></div>
+<div id="products" class="product-grid" aria-live="polite"></div>
+</section>
+<section class="view" id="live" hidden>
+<div class="headline"><div><p class="eyebrow">WATCH & SHOP</p><h1>Live now</h1></div><button class="quiet" id="refreshLive">Refresh</button></div>
+<p class="muted">Choose a broadcast to watch and shop. Sign in to join.</p>
+<div id="liveRooms" class="room-grid"></div>
+<div id="livePanel" class="live-layout" hidden>
+<div class="video-area"><div class="video-title"><span class="live-label"><span class="dot"></span> LIVE</span><span id="viewerCount">0 viewers</span><button class="text-button" id="endLive">Leave</button></div><video id="videoLive" autoplay playsinline controls muted></video><div id="videoHint" class="video-hint">Connecting…</div><button id="playVideo" class="primary playback" hidden>Play video</button></div>
+<div class="live-side"><h2 id="broadcastName">Live broadcast</h2><div id="liveStatus" class="muted" role="status"></div><div id="liveProduct"></div><button class="primary full" id="liveBuy" hidden>Demo buy featured product</button><h3>Live chat</h3><div id="chatLive" class="chat" aria-live="polite"></div><form id="chatForm" class="chat-input"><input id="chatInput" maxlength="300" placeholder="Say something…" required><button class="primary" type="submit">Send</button></form></div>
+</div><div id="liveEmpty" class="empty">No broadcasts available yet. Start one from Seller Studio.</div>
+</section>
+<section class="view" id="studio" hidden>
+<div class="headline"><div><p class="eyebrow">SELL WITH VYRO</p><h1>Seller studio</h1></div></div>
+<div id="studioGate" class="empty">Sign in to create your shop, publish products and go live. <button class="primary" data-nav="account">Sign in</button></div>
+<div id="studioContent" hidden>
+<div class="summary"><div><span>My products</span><strong id="ownCount">0</strong></div><div><span>Demo sales</span><strong id="saleTotal">Rs 0</strong></div><div><span>Monthly fee</span><strong>Rs 0</strong></div></div>
+<div class="studio-grid">
+<form id="profileForm" class="panel"><h2>Shop profile</h2><label>Shop name<input id="shopName" maxlength="60" required></label><label>About your shop<textarea id="shopBio" maxlength="240" rows="3" placeholder="Tell buyers about your shop"></textarea></label><button class="primary" type="submit">Save profile</button><p id="profileStatus" class="muted" role="status"></p></form>
+<form id="productForm" class="panel"><h2>List a product</h2><label>Product photo (optional)<input id="photo" type="file" accept="image/*"></label><img id="photoPreview" class="photo-preview" alt="Product photo preview" hidden><label>Product name<input id="name" maxlength="120" required></label><div class="form-row"><label>Price (MUR)<input id="price" type="number" min="0.01" max="1000000" step="0.01" required></label><label>Stock<input id="stock" type="number" min="1" step="1" max="100000" required></label></div><button type="submit" class="primary">Publish product</button><p id="sellerMsg" class="muted" role="status"></p></form>
+<form id="startForm" class="panel broadcast-panel"><h2>Go live</h2><p class="muted">Select a product and allow camera and microphone access. Test broadcasts are limited to four viewers.</p><label>Broadcast title<input id="titleLive" maxlength="100" placeholder="Today's live sale" required></label><label>Featured product<select id="featured" required></select></label><button class="primary" type="submit">Start camera &amp; broadcast</button><p id="studioLiveStatus" class="muted" role="status"></p></form>
+</div><div class="section-head"><h2>My listings</h2></div><div id="ownProducts" class="product-grid"></div>
+</div></section>
+<section class="view" id="orders" hidden><div class="headline"><div><p class="eyebrow">YOUR ACTIVITY</p><h1>Transactions</h1></div><button class="quiet" id="refreshOrders">Refresh</button></div><div class="summary"><div><span>Sales (demo)</span><strong id="ordersGross">Rs 0</strong></div><div><span>Seller share (demo)</span><strong id="ordersShare">Rs 0</strong></div><div><span>VYRO commission (demo)</span><strong id="ordersCommission">Rs 0</strong></div></div><div id="orderList" class="panel"></div></section>
+<section class="view" id="account" hidden><div class="headline"><div><p class="eyebrow">YOUR PROFILE</p><h1>Account</h1></div></div><div class="panel account-panel"><h2 id="accountState">Create your free account</h2><p class="muted">No monthly subscription. 5% commission on successful sales (simulated in this preview).</p><form id="accountForm"><label>Email<input id="email" type="email" autocomplete="email" required></label><label>Password<input id="pw" type="password" minlength="10" maxlength="256" autocomplete="current-password" required placeholder="At least 10 characters"></label><div class="form-row"><button class="primary" type="submit" value="register">Register</button><button class="secondary" type="submit" value="login">Sign in</button></div></form><button class="secondary" id="logout" hidden>Sign out</button><p id="msg" role="status" aria-live="polite" class="muted"></p></div></section>
+</main>
+</div></div>
+<nav class="bottom-nav" aria-label="Mobile navigation">
+<button data-nav="discover" aria-current="page"><span>⌂</span>Explore</button><button data-nav="live"><span>◉</span>Live</button><button data-nav="studio"><span class="plus">＋</span>Studio</button><button data-nav="orders"><span>▤</span>Orders</button><button data-nav="account"><span>●</span>Account</button>
+</nav>
+</body></html>
