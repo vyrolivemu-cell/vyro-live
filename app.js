@@ -2,6 +2,7 @@
 const $=id=>document.getElementById(id);
 const currency=new Intl.NumberFormat("en-MU",{minimumFractionDigits:2,maximumFractionDigits:2});
 const money=n=>"Rs "+currency.format(Number(n)/100);
+let editedProduct=null,orderFilter="all";
 let token="",me=null,products=[],myProducts=[],orders=[],filter="all",page="discover",photo="",photoBusy=false,photoVersion=0,pending=new Set();
 try{token=sessionStorage.getItem("vyro10-session")||""}catch{}
 function setToken(t){token=t;try{if(t)sessionStorage.setItem("vyro10-session",t);else sessionStorage.removeItem("vyro10-session")}catch{}}
@@ -45,7 +46,15 @@ function productCard(p,own=false){
  const card=node("article","product");card.id=own?"own-"+p.id:"product-"+p.id;
  const body=node("div","product-body");
  const seller=button(p.shop,"shop text-button",()=>{filter="all";updateFilters();$("search").value=p.shop;navigate("discover");renderProducts();if(p.bio)notice(p.bio)});seller.style.padding="0";seller.style.background="transparent";
- body.append(seller,node("div","product-name",p.name),node("div","price",money(p.price)),node("div","stock",p.hidden?"Hidden by owner":p.stock?p.stock+" available":"Sold out"));
+ body.append(seller,node("div","product-name",p.name),node("div","price",money(p.price)),node("div","stock",p.hidden?"Hidden by owner":p.paused?"Paused by seller":p.stock?p.stock+" available":"Sold out"));
+ if(own){
+ const actions=node("div","product-actions manage-actions");
+ actions.append(button("Edit","secondary",()=>openEdit(p)),button(p.paused?"Resume listing":"Pause listing","",()=>task("pause"+p.id,async()=>{
+ requireAccount();if(!confirm(p.paused?"Resume this listing?":"Pause this listing? It will be removed from the marketplace and any related live broadcast will end."))throw Error("No changes made.");
+ await api("product/pause",{id:p.id,paused:!p.paused});await Promise.all([loadMine(),loadProducts()]);
+ },"globalStatus",p.paused?"Listing resumed (unless hidden by owner).":"Listing paused.")));
+ body.append(actions);
+ }
  if(!own){
  const actions=node("div","product-actions");
  const buy=button("Demo buy","primary",()=>purchase(p.id));
@@ -80,39 +89,59 @@ async function loadMine(){
  $("ownCount").textContent=myProducts.length;
  $("ownProducts").replaceChildren(...(myProducts.length?myProducts.map(p=>productCard(p,true)):[empty("Your shop has no products yet.")]));
  const old=$("featured").value;
- $("featured").replaceChildren(...myProducts.filter(p=>!p.hidden).map(p=>{const o=node("option","",p.name);o.value=p.id;return o}));if(myProducts.some(p=>!p.hidden&&String(p.id)===old))$("featured").value=old;
+ $("featured").replaceChildren(...myProducts.filter(p=>!p.hidden&&!p.paused&&p.stock>0).map(p=>{const o=node("option","",p.name);o.value=p.id;return o}));if(myProducts.some(p=>!p.hidden&&!p.paused&&p.stock>0&&String(p.id)===old))$("featured").value=old;
 }
+function openEdit(p){
+ editedProduct=p;$("editName").value=p.name;$("editPrice").value=(p.price/100).toFixed(2);$("editStock").value=p.stock;status("editStatus","");$("editDialog").showModal()
+}
+const deliverySteps=["placed","confirmed","packed","dispatched","delivered"];
+const deliveryNames={placed:"Order placed",confirmed:"Confirmed",packed:"Packed",dispatched:"Dispatched",delivered:"Delivered"};
+function orderDate(n){return n?new Date(n*1000).toLocaleString("en-MU",{timeZone:"Indian/Mauritius",dateStyle:"medium",timeStyle:"short"}):"Date not recorded"}
 function totals(){
  const sales=orders.filter(o=>o.role==="Sale");const gross=sales.reduce((n,o)=>n+o.amount,0),fee=sales.reduce((n,o)=>n+o.commission,0);
  $("saleTotal").textContent=money(gross);$("ordersGross").textContent=money(gross);$("ordersShare").textContent=money(gross-fee);$("ordersCommission").textContent=money(fee)
 }
 async function loadOrders(){
  if(!me){$("orderList").replaceChildren(empty("Sign in to view your transactions."));return}
- orders=await api("orders");totals();
- $("orderList").replaceChildren(...(orders.length?orders.map(o=>{
+ orders=await api("orders");totals();renderOrders();
+}
+function renderOrders(){
+ const filtered=orders.filter(o=>orderFilter==="all"||o.role===orderFilter);
+ $("orderList").replaceChildren(...(filtered.length?filtered.map(o=>{
  const line=node("div","order"),left=node("div"),right=node("div","amount",money(o.amount));
  left.append(node("strong","",o.product),node("p","muted",o.role+" · Demo order #"+o.id),node("p","muted","VYRO commission "+money(o.commission)));
  if(o.role==="Sale")left.append(node("p","muted","Seller share "+money(o.amount-o.commission)));
- line.append(left,right);return line}):[empty("No transactions yet.")]))
+ const detail=node("div","order-detail");
+ detail.append(node("span","delivery-pill",deliveryNames[o.delivery_status]||"Order placed"),node("p","muted","Shop: "+o.shop+" · "+orderDate(o.created_at)));
+ const progress=node("ol","delivery-progress");const current=deliverySteps.indexOf(o.delivery_status);
+ deliverySteps.forEach((step,i)=>{const item=node("li",i<=current?"reached":"",deliveryNames[step]);if(i===current)item.setAttribute("aria-current","step");progress.append(item)});detail.append(progress);
+ if(o.history?.length){const history=node("details","order-history");history.append(node("summary","","Status history"));for(const event of o.history)history.append(node("p","muted",(deliveryNames[event.status]||event.status)+" · "+orderDate(event.created_at)));detail.append(history)}
+ if(o.role==="Sale"&&current>=0&&current<deliverySteps.length-1){
+ const next=deliverySteps[current+1];detail.append(button("Mark "+deliveryNames[next].toLowerCase(),"primary",()=>task("status"+o.id,async()=>{
+ if(!confirm("Update demo order #"+o.id+" to "+deliveryNames[next]+"?"))throw Error("No changes made.");
+ await api("order/status",{id:o.id,status:next});await loadOrders()
+ },"globalStatus","Delivery status updated.")))
+ }
+ line.append(left,right);const wrapper=node("article","order-card");wrapper.append(line,detail);return wrapper}):[empty(me?"No matching transactions.":"Sign in to view your transactions.")]))
 }
 async function purchase(id){
  await task("purchase",async()=>{
  requireAccount();
  const p=products.find(p=>p.id===id);
  if(p&&p.seller===me.id)throw Error("You cannot buy your own product.");
- if(!window.confirm("Create a simulated order? No money will be collected."))throw Error("Purchase cancelled.");
- const o=await api("buy",{id});
+ if(!window.confirm("Create a simulated order"+(p?" for "+money(p.price):"")+"? No money will be collected."))throw Error("Purchase cancelled.");
+ const o=await api("buy",{id,expected_price:p?.price});
  await Promise.all([loadProducts(),loadMine(),loadOrders()]);
  navigate("orders");notice("Demo order #"+o.order+" recorded. VYRO commission: "+money(o.commission)+". No money collected.");
  },"globalStatus","Demo purchase recorded. See Transactions.")
 }
 function accountView(){
  $("accountState").textContent=me?"Signed in as "+me.email:"Create your free account";
- $("accountLabel").textContent=me?me.shop:"Sign in";
- $("avatar").textContent=me?me.shop.slice(0,1).toUpperCase():"V";
- $("accountForm").hidden=!!me;$("logout").hidden=!me;
+ $("accountLabel").textContent=me?(me.display_name||me.shop):"Sign in";
+ $("avatar").textContent=me?(me.display_name||me.shop).slice(0,1).toUpperCase():"V";
+ $("accountForm").hidden=!!me;$("logout").hidden=!me;$("displayNameForm").hidden=!me;
  $("studioGate").hidden=!!me;$("studioContent").hidden=!me;
- if(me){$("shopName").value=me.shop;$("shopBio").value=me.bio}
+ if(me){$("shopName").value=me.shop;$("shopBio").value=me.bio;$("displayName").value=me.display_name||""}
 }
 async function loadAccount(){me=await api("me");accountView();await Promise.all([loadMine(),loadOrders(),loadProducts()])}
 async function auth(mode){
@@ -141,6 +170,11 @@ async function compressPhoto(file){
  }finally{URL.revokeObjectURL(url)}
 }
 function bind(){
+ $("cancelEdit").onclick=()=>$("editDialog").close();
+ $("editForm").onsubmit=e=>{e.preventDefault();if(!editedProduct)return;const p=editedProduct;
+ task("edit",async()=>{requireAccount();await api("product/edit",{id:p.id,revision:p.revision,name:$("editName").value.trim(),price:Math.round(Number($("editPrice").value)*100),stock:Number($("editStock").value)});$("editDialog").close();await Promise.all([loadMine(),loadProducts()]);notice("Listing updated.")},"editStatus","Listing saved.")};
+ $("displayNameForm").onsubmit=e=>{e.preventDefault();task("display",async()=>{requireAccount();await api("display-name",{display_name:$("displayName").value.trim()});await loadAccount()},"displayStatus","Display name saved.")};
+ document.querySelectorAll("[data-order-filter]").forEach(b=>b.onclick=()=>{orderFilter=b.dataset.orderFilter;document.querySelectorAll("[data-order-filter]").forEach(x=>x.classList.toggle("active",x===b));renderOrders()});
  document.querySelectorAll("[data-nav]").forEach(b=>b.addEventListener("click",e=>{e.preventDefault();navigate(b.dataset.nav)}));
  document.querySelectorAll("[data-filter]").forEach(b=>b.addEventListener("click",()=>{filter=b.dataset.filter;updateFilters();renderProducts()}));
  $("search").addEventListener("input",renderProducts);

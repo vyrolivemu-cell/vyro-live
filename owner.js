@@ -55,9 +55,9 @@ function renderOrders(){
  if(!snapshot)return;
  const q=$("orderSearch").value.trim().toLowerCase();
  const rows=snapshot.orders.filter(o=>[o.product,o.id,o.buyer,o.seller].some(x=>String(x).toLowerCase().includes(q))).map(o=>[
- "#"+o.id,date(o.created_at),longText(o.product),"#"+o.buyer,"#"+o.seller,money(o.amount),money(o.commission),money(o.amount-o.commission),label("Demo only","amber")
+ "#"+o.id,date(o.created_at),longText(o.product),"#"+o.buyer,"#"+o.seller,money(o.amount),money(o.commission),money(o.amount-o.commission),label(({placed:"Placed",confirmed:"Confirmed",packed:"Packed",dispatched:"Dispatched",delivered:"Delivered"})[o.delivery_status]||"Placed","amber")
  ]);
- table("ownerOrders",["Order","Date (MU)","Product","Buyer ID","Seller ID","Gross","Commission","Seller share","Type"],rows,"No matching demo orders.")
+ table("ownerOrders",["Order","Date (MU)","Product","Buyer ID","Seller ID","Gross","Commission","Seller share","Delivery (demo)"],rows,"No matching demo orders.")
 }
 function renderUsers(){
  if(!snapshot)return;
@@ -76,7 +76,7 @@ function renderListings(){
  const q=$("listingSearch").value.trim().toLowerCase();
  const rows=snapshot.listings.filter(p=>[p.id,p.name,p.shop,p.seller].some(x=>String(x).toLowerCase().includes(q))).map(p=>[
  "#"+p.id,longText(p.name),longText(p.shop),money(p.price),number(p.stock),
- p.hidden?label("Hidden","red"):p.suspended?label("Seller suspended","amber"):label("Visible","green"),
+ p.hidden?label("Hidden","red"):p.suspended?label("Seller suspended","amber"):p.paused?label("Seller paused","amber"):label("Visible","green"),
  action(p.hidden?"Restore":"Hide",!p.hidden,()=>moderation("listing",{id:p.id,hidden:!p.hidden},p.hidden?"Restore this listing? It will remain unavailable if its seller is suspended.":"Hide this listing? Buyers cannot purchase it and its active broadcasts will end.",p.hidden?"Listing restored.":"Listing hidden."))
  ]);
  table("ownerListings",["ID","Product","Shop","Price","Stock","Status","Action"],rows,"No matching products.")
@@ -98,7 +98,7 @@ function render(){
  $("splitSeller").style.width=sellerPercent+"%";$("splitVyro").style.width=vyroPercent+"%";
  txt("splitSellerValue",money(m.seller_share));txt("splitVyroValue",money(m.commission));
  txt("relayStatus",snapshot.relayConfigured?"Configured · unverified":"Not configured");$("relayStatus").className="pill "+(snapshot.relayConfigured?"green":"amber");
- txt("dbPath","SQLite · "+snapshot.databaseDirectory);
+ txt("dbPath","SQLite · "+snapshot.databaseDirectory);txt("storageId",snapshot.storage.identifier);txt("storageDate",date(snapshot.storage.created_at));
  renderOrders();renderUsers();renderListings();renderBroadcasts();renderAudit();
 }
 async function refresh(){snapshot=await api("overview");render()}

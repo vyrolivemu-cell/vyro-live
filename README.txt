@@ -1,30 +1,80 @@
-VYRO LIVE 10.0 — private owner dashboard
-19 December 2026
+VYRO LIVE 11.0 — inventory and order tracking
+19 December 2026 | PRIVATE TEST ONLY | Mauritius, MUR
 
-UPDATE THE EXISTING PROJECT (no Python installation required)
-1. End your test broadcast before updating. Keep a copy of Version 9.0.
-2. Extract this ZIP into a new folder. In your existing vyro-live GitHub repository, choose Add file > Upload files and upload all 11 extracted files directly to the root of the main branch. Do not upload the ZIP or its containing folder. Commit once.
-3. In Render, wait for deployment to finish. Keep VYRO_TEST_PASSWORD and VYRO_DB unchanged. The marketplace should show private preview 10.0. The SQLite schema migrates old users, products and orders automatically if the same database file remains. Free/ephemeral hosting can discard the file on redeployment or restart: do not assume records persist.
-4. To activate the owner portal, open the existing Render service's Environment settings. Add the key VYRO_OWNER_PASSWORD with a NEW unique strong password of at least 16 characters (maximum 256). It must differ from your private preview password. Store it only in Render; never put it in GitHub or send it in chat. Save and wait for the service to redeploy. The marketplace continues to work even when this owner password is not configured.
-5. Open https://vyro-live-2lvj.onrender.com/owner . If asked by your browser, enter the existing private preview credentials first. Then enter your separate VYRO_OWNER_PASSWORD in the owner portal. This is not a regular marketplace account and cannot be created by registering as a seller. Sign out using Lock dashboard. Owner authorization expires after two hours or a server restart; refreshing the page requires unlocking again.
+BEFORE UPGRADING
+The current free Render service can discard all test accounts, products, and orders
+when redeployed or restarted. Export the demo transaction CSV from your Version 10
+Owner Dashboard before updating if you want to retain a report. CSV is not a
+database backup and cannot restore accounts or products. Keep the Version 10 ZIP.
+Do not upload SQLite databases, passwords, real credentials, or customer data
+to GitHub. This public source repository must contain only application files.
 
-OWNER PORTAL
-- Global counts of accounts, sellers with listings, buyers with transactions, visible products and active preview broadcasts.
-- Total demo gross sales, recorded commission, and seller share, calculated from the full existing orders table. The commission on new successful demo orders is 5%. No monthly fee.
-- View latest 250 transactions, users and products per section and latest 100 audit entries. Search and filter the displayed records. Export latest 10,000 demo transactions as CSV; this is a reporting export, not a complete database backup.
-- Suspend or restore a marketplace account. Suspension revokes its marketplace sessions, blocks its sign-in, makes its listings unavailable, ends its hosted broadcasts and disconnects its viewer sessions once clients poll. Restoration lets it log in again and makes non-hidden listings available. Orders are retained.
-- Hide/restore listings, which affects public marketplace visibility and purchase access; hiding ends related broadcasts. End active broadcasts. Actions are logged.
-- Infrastructure status shows whether relay configuration is present, not whether it has been tested; SQLite's directory is shown but the presence of a durable disk is not verified.
+DEPLOY V11 (no local Python installation)
+1. End test live broadcasts. Extract this ZIP to a new folder.
+2. In your existing vyro-live GitHub repository choose Add file > Upload files.
+   Select all 11 extracted files (not the ZIP and not its enclosing folder).
+   Upload them into the root of the main branch in one commit.
+   Commit message: VYRO LIVE Version 11.0 upgrade
+3. Wait for Render's green Live deployment status. Keep VYRO_TEST_PASSWORD,
+   VYRO_OWNER_PASSWORD and any existing VYRO_DB and STUN/TURN settings unchanged.
+4. Open the marketplace and press Ctrl+F5. Check that the page displays 11.0.
+   If the free host has discarded the old test database, create fresh test accounts.
+5. Owner dashboard: https://vyro-live-2lvj.onrender.com/owner
+   Use the existing private owner password. If browser preview access requests
+   credentials, use the existing separate preview login first.
 
-DATABASE AND REAL PAYMENTS
-The app stores data in a SQLite file (Docker default /data/vyro.db). For durable data, your hosting administrator must configure persistent writable storage at /data (or use a suitable managed database with a future migration). Do not upload customer data, SQLite database files, secrets or real credentials to the public source repository. No persistent disk has been purchased or configured by this package. No actual money is collected or transferred. Seller payments, tax, refunds, reconciliation, payment provider approval, identity verification and commercial security work are pending.
+NEW FEATURES TO TEST
+- Studio > My listings > Edit: change product name, price or available stock,
+  including zero stock. Changes apply to future orders only. A stale listing
+  edit is rejected if another edit or purchase changed its revision. Refresh
+  Studio and reopen Edit in that case.
+- Pause listing/Resume listing: temporarily remove a product from public listings,
+  purchasing and existing live rooms; cannot bypass an owner's moderation.
+  Use Studio to update stock. A sold-out product cannot start a new broadcast.
+- Orders: use All orders, Sales, Purchases filters. After a DEMO purchase, the
+  seller can mark Confirmed, Packed, Dispatched, Delivered in sequence.
+  The buyer can refresh Orders to see status and timestamped history. Statuses
+  are seller-recorded demo updates, not independently verified delivery. There is
+  no carrier integration, shipping address collection, cancellation or refunds.
+- Account: enter and save an optional display name; shop name is still separate.
+- Owner dashboard: delivery status appears in the ledger and CSV, and paused
+  listings are distinguishable from moderator-hidden listings. Database ID shows
+  which database is being used. It is created during the first V11 startup.
 
-CROSS-NETWORK STREAMING
-Version 10 keeps Version 9's direct WebRTC implementation with optional STUN/TURN. Same-network testing was demonstrated on Version 9. To go across networks reliably, provision a supported relay service and set its approved details privately on Render:
- VYRO_STUN_URLS: comma-separated STUN URLs.
- VYRO_TURN_URLS: comma-separated TURN/TURNS URLs.
- VYRO_TURN_SECRET: private shared authentication secret for a coturn REST-style compatible relay.
-No relay is configured or purchased by this ZIP. Temporary credential generation and signaling are covered by local tests; actual relay performance and browser usage still need testing. Test rooms are limited to four viewers and 20 rooms per instance; use scalable streaming infrastructure before a commercial launch.
+STORAGE PLAN — NO PAID SERVICE PURCHASED
+SQLite is compatible with a single-instance persistent disk. The existing Docker
+default path is /data/vyro.db. Data migrations preserve earlier rows if the same
+database file is available. Render's free web services cannot attach persistent
+disks; a paid service and disk are required if retaining this SQLite architecture.
+Official instructions: https://render.com/docs/disks
+Before purchasing anything, review the costs shown by Render and decide whether
+to continue the free demo or move to durable hosting.
+For durable hosting, attach a persistent disk mounted at /data to this existing
+service, and ensure the service runtime has write permission on the mounted
+directory. Keep VYRO_DB=/data/vyro.db (Docker default). Attaching a new disk
+does not copy an old ephemeral database; start with new demo records if lost.
+Do not put secrets or database files in the public source repository.
+After mounting and configuring storage, create demo data and record the
+Database ID in the owner portal. Restart the service, check the ID and test
+accounts/orders. Repeat after a controlled deploy. The ID is a comparison aid,
+not proof of a mounted disk. Backups and restoration procedures still need
+to be established and tested before production.
+
+PREVIEW LIMITS
+All amounts are simulated. No actual payment processing or money collection.
+5% commission, free registration and no monthly seller fees are unchanged.
+The WebRTC implementation remains a single-instance direct connection demo
+with a four-viewer cap. Same-Wi-Fi streaming was tested by the user in V9;
+cross-network streaming still needs properly configured and tested TURN relay.
+Preview gate and separate owner authentication remain required. No production
+security, compliance, payment provider approval, refunds or recovery features
+are yet complete. Never invite real customers to this private test.
 
 VALIDATION
-Local automated tests used a temporary database fixture and the unchanged buyer/seller workflow, plus owner auth isolation, login throttle, moderation, order ledger, CSV export with formula escaping, account suspension, restoration, sessions revoked, and storage reuse after a process restart. JavaScript syntax and DOM element references checked. Actual Render deployment and full browser owner dashboard testing remain outstanding. Single-instance password-protected private preview only; no security audit. Real payments, identity checks, recovery, broad abuse prevention, privacy/commercial compliance and large audiences are not yet supported.
+Backend tests passed for older-schema migration, market and owner regression,
+product edit authorization and revision conflicts, stale purchase price,
+pause/resume and owner moderation, order status permissions and progression,
+seller and buyer history, 5% ledger, and storage reuse after process restart.
+JavaScript syntax and DOM references passed. Local browser test could not run
+because the executable is unavailable; test actual UI, Render storage and video
+on laptop/phone after deploy. No persistent disk or payment service configured.

@@ -1,4 +1,4 @@
-"""VYRO LIVE 10.0 — password-protected single-instance test service."""
+"""VYRO LIVE 11.0 — password-protected single-instance test service."""
 import csv, io, base64, hashlib, hmac, json, os, secrets, sqlite3, threading, time
 from contextlib import contextmanager
 from pathlib import Path
@@ -52,12 +52,25 @@ with db() as c:
         ("users","suspended","INTEGER NOT NULL DEFAULT 0"),
         ("products","hidden","INTEGER NOT NULL DEFAULT 0"),
         ("orders","created_at","INTEGER"),
+        ("orders","delivery_status","TEXT NOT NULL DEFAULT 'placed'"),
+        ("orders","updated_at","INTEGER"),
+        ("products","paused","INTEGER NOT NULL DEFAULT 0"),
+        ("products","revision","INTEGER NOT NULL DEFAULT 0"),
+        ("profiles","display_name","TEXT NOT NULL DEFAULT ''"),
     ):
         if column not in [r["name"] for r in c.execute(f"PRAGMA table_info({table})")]:
             c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
     c.execute("""CREATE TABLE IF NOT EXISTS owner_audit(
         id INTEGER PRIMARY KEY, action TEXT NOT NULL, target TEXT NOT NULL,
         created_at INTEGER NOT NULL)""")
+    c.execute("CREATE TABLE IF NOT EXISTS storage_meta(id INTEGER PRIMARY KEY CHECK(id=1), identifier TEXT NOT NULL, created_at INTEGER NOT NULL)")
+    c.execute("INSERT OR IGNORE INTO storage_meta VALUES(1,?,?)",(secrets.token_hex(8),int(time.time())))
+    c.execute("""CREATE TABLE IF NOT EXISTS order_events(
+        id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES orders(id),
+        status TEXT NOT NULL, created_at INTEGER)""")
+    c.execute("""INSERT INTO order_events(order_id,status,created_at)
+        SELECT id,delivery_status,created_at FROM orders o
+        WHERE NOT EXISTS(SELECT 1 FROM order_events WHERE order_id=o.id)""")
     c.execute("DELETE FROM sessions WHERE expires<=?", (int(time.time()),))
 
 class Problem(Exception):
@@ -81,16 +94,16 @@ def shop_name(c, uid):
     return row["shop"] if row else f"Seller {uid}"
 
 def product_list(c, uid, only=None):
-    sql = """SELECT p.id,p.uid AS seller,p.name,p.price,p.stock,p.hidden,
+    sql = """SELECT p.id,p.uid AS seller,p.name,p.price,p.stock,p.hidden,p.paused,p.revision,
              COALESCE(pr.shop,'Seller '||p.uid) AS shop,COALESCE(pr.bio,'') AS bio,
-             (p.hidden=0 AND u.suspended=0 AND EXISTS(SELECT 1 FROM photos WHERE pid=p.id)) AS has_photo,
+             (p.hidden=0 AND p.paused=0 AND u.suspended=0 AND EXISTS(SELECT 1 FROM photos WHERE pid=p.id)) AS has_photo,
              (SELECT COUNT(*) FROM likes WHERE pid=p.id) AS likes,
              EXISTS(SELECT 1 FROM likes WHERE pid=p.id AND uid=?) AS liked,
              EXISTS(SELECT 1 FROM follows WHERE seller=p.uid AND uid=?) AS following
              FROM products p JOIN users u ON u.id=p.uid LEFT JOIN profiles pr ON p.uid=pr.uid"""
     params=[uid,uid]
     if only is not None: sql+=" WHERE p.uid=?"; params.append(only)
-    else: sql+=" WHERE p.hidden=0 AND u.suspended=0"
+    else: sql+=" WHERE p.hidden=0 AND p.paused=0 AND u.suspended=0"
     return [dict(r) for r in c.execute(sql+" ORDER BY p.id DESC LIMIT 100",params)]
 
 def ice_config(uid):
@@ -137,7 +150,7 @@ def live(path, post, d, uid):
         if path=="start" and post:
             title=clean(d.get("title"),100); product=d.get("product")
             with db() as c:
-                require(c.execute("SELECT id FROM products WHERE id=? AND uid=? AND hidden=0",(product,uid)).fetchone(),"Choose your own product")
+                require(c.execute("SELECT id FROM products WHERE id=? AND uid=? AND hidden=0 AND paused=0 AND stock>0",(product,uid)).fetchone(),"Choose your own product")
                 shop=shop_name(c,uid)
             for k,r in list(rooms.items()):
                 if r["owner"]==uid: del rooms[k]
@@ -215,7 +228,7 @@ def route(path, post, d, session):
         if path=="/api/products" and not post: return product_list(c,uid)
         if path.startswith("/api/photo/") and not post:
             pid=path.rsplit("/",1)[1]; require(pid.isdecimal(),"Not found",404)
-            img=c.execute("SELECT ph.jpeg FROM photos ph JOIN products p ON p.id=ph.pid JOIN users u ON u.id=p.uid WHERE ph.pid=? AND p.hidden=0 AND u.suspended=0",(pid,)).fetchone()
+            img=c.execute("SELECT ph.jpeg FROM photos ph JOIN products p ON p.id=ph.pid JOIN users u ON u.id=p.uid WHERE ph.pid=? AND p.hidden=0 AND p.paused=0 AND u.suspended=0",(pid,)).fetchone()
             require(img,"Image not found",404)
             return ("image/jpeg",img["jpeg"])
         require(uid,"Sign in first",401)
@@ -223,11 +236,15 @@ def route(path, post, d, session):
             c.execute("DELETE FROM sessions WHERE token=?",(session,)); return {"ok":True}
         if path=="/api/me" and not post:
             user=c.execute("SELECT email FROM users WHERE id=?",(uid,)).fetchone()
-            profile=c.execute("SELECT shop,bio FROM profiles WHERE uid=?",(uid,)).fetchone()
-            return {"id":uid,"email":user["email"],"shop":profile["shop"] if profile else shop_name(c,uid),"bio":profile["bio"] if profile else ""}
+            profile=c.execute("SELECT shop,bio,display_name FROM profiles WHERE uid=?",(uid,)).fetchone()
+            return {"id":uid,"email":user["email"],"shop":profile["shop"] if profile else shop_name(c,uid),"bio":profile["bio"] if profile else "","display_name":profile["display_name"] if profile else ""}
         if path=="/api/profile" and post:
             shop=clean(d.get("shop"),60); bio=clean(d.get("bio",""),240,0)
             c.execute("INSERT INTO profiles(uid,shop,bio) VALUES(?,?,?) ON CONFLICT(uid) DO UPDATE SET shop=excluded.shop,bio=excluded.bio",(uid,shop,bio))
+            return {"ok":True}
+        if path=="/api/display-name" and post:
+            display_name=clean(d.get("display_name",""),60,0)
+            c.execute("INSERT INTO profiles(uid,shop,bio,display_name) VALUES(?,?,?,?) ON CONFLICT(uid) DO UPDATE SET display_name=excluded.display_name",(uid,shop_name(c,uid),"",display_name))
             return {"ok":True}
         if path=="/api/ice" and not post: return ice_config(uid)
         if path.startswith("/api/live/"): return live(path[10:],post,d,uid)
@@ -244,8 +261,30 @@ def route(path, post, d, session):
             pid=c.execute("INSERT INTO products(uid,name,price,stock) VALUES(?,?,?,?)",(uid,name,price,stock)).lastrowid
             if raw: c.execute("INSERT INTO photos(pid,jpeg) VALUES(?,?)",(pid,raw))
             return {"ok":True,"id":pid}
+        if path=="/api/product/edit" and post:
+            pid=d.get("id"); rev=d.get("revision")
+            name=clean(d.get("name"),120); price=d.get("price"); stock=d.get("stock")
+            require(type(pid)==int and type(rev)==int,"Invalid listing")
+            require(type(price)==int and 0<price<=100000000 and type(stock)==int and 0<=stock<=100000,"Enter valid price and stock")
+            c.execute("BEGIN IMMEDIATE")
+            require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0",(uid,)).fetchone(),"Account unavailable",403)
+            p=c.execute("SELECT * FROM products WHERE id=? AND uid=?",(pid,uid)).fetchone()
+            require(p,"Your listing was not found",404)
+            require(p["revision"]==rev,"This listing changed. Refresh Studio and try again.",409)
+            c.execute("UPDATE products SET name=?,price=?,stock=?,revision=revision+1 WHERE id=?",(name,price,stock,pid))
+            return {"ok":True}
+        if path=="/api/product/pause" and post:
+            pid=d.get("id"); paused=d.get("paused")
+            require(type(pid)==int and type(paused)==bool,"Invalid listing action")
+            c.execute("BEGIN IMMEDIATE")
+            require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0",(uid,)).fetchone(),"Account unavailable",403)
+            require(c.execute("SELECT id FROM products WHERE id=? AND uid=?",(pid,uid)).fetchone(),"Your listing was not found",404)
+            c.execute("UPDATE products SET paused=?,revision=revision+1 WHERE id=?",(int(paused),pid))
+            c.commit()
+            if paused: close_moderated_rooms(product=pid)
+            return {"ok":True}
         if path=="/api/like" and post:
-            pid=d.get("id"); require(c.execute("SELECT p.id FROM products p JOIN users u ON p.uid=u.id WHERE p.id=? AND p.hidden=0 AND u.suspended=0",(pid,)).fetchone(),"Product not found",404)
+            pid=d.get("id"); require(c.execute("SELECT p.id FROM products p JOIN users u ON p.uid=u.id WHERE p.id=? AND p.hidden=0 AND p.paused=0 AND u.suspended=0",(pid,)).fetchone(),"Product not found",404)
             if d.get("active") is True: c.execute("INSERT OR IGNORE INTO likes VALUES(?,?)",(uid,pid))
             else: c.execute("DELETE FROM likes WHERE uid=? AND pid=?",(uid,pid))
             return {"ok":True}
@@ -257,14 +296,34 @@ def route(path, post, d, session):
         if path=="/api/buy" and post:
             c.execute("BEGIN IMMEDIATE")
             require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0",(uid,)).fetchone(),"Account unavailable",403)
-            p=c.execute("SELECT p.* FROM products p JOIN users u ON p.uid=u.id WHERE p.id=? AND p.hidden=0 AND u.suspended=0",(d.get("id"),)).fetchone()
+            p=c.execute("SELECT p.* FROM products p JOIN users u ON p.uid=u.id WHERE p.id=? AND p.hidden=0 AND p.paused=0 AND u.suspended=0",(d.get("id"),)).fetchone()
             require(p and p["stock"]>0 and p["uid"]!=uid,"Unavailable or your own product")
-            c.execute("UPDATE products SET stock=stock-1 WHERE id=?",(p["id"],))
+            require(d.get("expected_price",p["price"])==p["price"],"Price changed. Refresh the marketplace before purchasing.",409)
+            c.execute("UPDATE products SET stock=stock-1,revision=revision+1 WHERE id=?",(p["id"],))
             commission=(p["price"]*5+50)//100
             order=c.execute("INSERT INTO orders(buyer,seller,product,amount,commission,created_at) VALUES(?,?,?,?,?,?)",(uid,p["uid"],p["name"],p["price"],commission,now)).lastrowid
+            c.execute("INSERT INTO order_events(order_id,status,created_at) VALUES(?,?,?)",(order,"placed",now))
             return {"ok":True,"order":order,"amount":p["price"],"commission":commission}
         if path=="/api/orders" and not post:
-            return [dict(r) for r in c.execute("""SELECT id,product,amount,commission,created_at,CASE WHEN seller=? THEN 'Sale' ELSE 'Purchase' END AS role FROM orders WHERE buyer=? OR seller=? ORDER BY id DESC""",(uid,uid,uid))]
+            rows=[dict(r) for r in c.execute("""SELECT o.id,o.product,o.amount,o.commission,o.created_at,o.delivery_status,o.updated_at,
+                CASE WHEN o.seller=? THEN 'Sale' ELSE 'Purchase' END AS role,
+                COALESCE(pr.shop,'Seller '||o.seller) AS shop
+                FROM orders o LEFT JOIN profiles pr ON pr.uid=o.seller WHERE o.buyer=? OR o.seller=? ORDER BY o.id DESC""",(uid,uid,uid))]
+            for row in rows:
+                row["history"]=[dict(r) for r in c.execute("SELECT status,created_at FROM order_events WHERE order_id=? ORDER BY id",(row["id"],))]
+            return rows
+        if path=="/api/order/status" and post:
+            oid=d.get("id"); target=d.get("status")
+            require(type(oid)==int and isinstance(target,str),"Invalid order")
+            transitions={"placed":"confirmed","confirmed":"packed","packed":"dispatched","dispatched":"delivered"}
+            c.execute("BEGIN IMMEDIATE")
+            require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0",(uid,)).fetchone(),"Account unavailable",403)
+            order=c.execute("SELECT * FROM orders WHERE id=? AND seller=?",(oid,uid)).fetchone()
+            require(order,"Sale not found",404)
+            require(transitions.get(order["delivery_status"])==target,"Refresh Orders. Follow the next delivery step.",409)
+            c.execute("UPDATE orders SET delivery_status=?,updated_at=? WHERE id=?",(target,now,oid))
+            c.execute("INSERT INTO order_events(order_id,status,created_at) VALUES(?,?,?)",(oid,target,now))
+            return {"ok":True}
         raise Problem("Not found",404)
 
 # Separate owner authentication. Normal marketplace registration cannot grant owner privileges.
@@ -316,25 +375,26 @@ def owner_overview():
             (SELECT COUNT(DISTINCT uid) FROM products) AS sellers,
             (SELECT COUNT(DISTINCT buyer) FROM orders) AS buyers,
             (SELECT COUNT(*) FROM products) AS products,
-            (SELECT COUNT(*) FROM products p JOIN users u ON p.uid=u.id WHERE p.hidden=0 AND u.suspended=0) AS visible_products""").fetchone())
+            (SELECT COUNT(*) FROM products p JOIN users u ON p.uid=u.id WHERE p.hidden=0 AND p.paused=0 AND u.suspended=0) AS visible_products""").fetchone())
         users=[dict(r) for r in c.execute("""SELECT u.id,u.email,u.suspended,
             COALESCE(pr.shop,'Seller '||u.id) AS shop,
             (SELECT COUNT(*) FROM products WHERE uid=u.id) AS products,
             (SELECT COUNT(*) FROM orders WHERE seller=u.id) AS sales,
             (SELECT COUNT(*) FROM orders WHERE buyer=u.id) AS purchases
             FROM users u LEFT JOIN profiles pr ON pr.uid=u.id ORDER BY u.id DESC LIMIT 250""")]
-        listings=[dict(r) for r in c.execute("""SELECT p.id,p.name,p.price,p.stock,p.hidden,p.uid AS seller,u.suspended,
+        listings=[dict(r) for r in c.execute("""SELECT p.id,p.name,p.price,p.stock,p.hidden,p.paused,p.revision,p.uid AS seller,u.suspended,
             COALESCE(pr.shop,'Seller '||p.uid) AS shop FROM products p JOIN users u ON u.id=p.uid
             LEFT JOIN profiles pr ON pr.uid=p.uid ORDER BY p.id DESC LIMIT 250""")]
-        orders=[dict(r) for r in c.execute("""SELECT id,buyer,seller,product,amount,commission,created_at
+        orders=[dict(r) for r in c.execute("""SELECT id,buyer,seller,product,amount,commission,created_at,delivery_status,updated_at
             FROM orders ORDER BY id DESC LIMIT 250""")]
         audit=[dict(r) for r in c.execute("SELECT id,action,target,created_at FROM owner_audit ORDER BY id DESC LIMIT 100")]
+        storage=dict(c.execute("SELECT identifier,created_at FROM storage_meta WHERE id=1").fetchone())
     with lock:
         prune_rooms()
         active=[{"id":rid,"title":r["title"],"seller":r["owner"],"shop":r["shop"],"product":r["product"],"viewers":len(r["members"])} for rid,r in rooms.items()]
     return {"metrics":{**sums,**counts,"seller_share":sums["gross"]-sums["commission"],"live":len(active),
         "viewers":sum(x["viewers"] for x in active)},"users":users,"listings":listings,"orders":orders,"broadcasts":active,"audit":audit,
-        "relayConfigured":bool(TURN),"databaseDirectory":str(DB.parent),"limit":250}
+        "relayConfigured":bool(TURN),"databaseDirectory":str(DB.parent),"storage":storage,"limit":250}
 
 def csv_cell(value):
     if isinstance(value,str) and value.lstrip().startswith(("=","+","-","@")): return "'"+value
@@ -344,11 +404,11 @@ def csv_cell(value):
 def owner_export():
     out=io.StringIO(newline="")
     writer=csv.writer(out)
-    writer.writerow(["Demo order ID","Date UTC","Buyer ID","Seller ID","Product","Gross MUR","Commission MUR","Seller share MUR"])
+    writer.writerow(["Demo order ID","Date UTC","Buyer ID","Seller ID","Product","Gross MUR","Commission MUR","Seller share MUR","Delivery status"])
     with db() as c:
         for r in c.execute("SELECT * FROM orders ORDER BY id DESC LIMIT 10000"):
             stamp=datetime.fromtimestamp(r["created_at"],timezone.utc).isoformat() if r["created_at"] else ""
-            writer.writerow([r["id"],stamp,r["buyer"],r["seller"],csv_cell(r["product"]),f'{r["amount"]/100:.2f}',f'{r["commission"]/100:.2f}',f'{(r["amount"]-r["commission"])/100:.2f}'])
+            writer.writerow([r["id"],stamp,r["buyer"],r["seller"],csv_cell(r["product"]),f'{r["amount"]/100:.2f}',f'{r["commission"]/100:.2f}',f'{(r["amount"]-r["commission"])/100:.2f}',r["delivery_status"]])
         owner_audit(c,"Export demo transactions","Latest 10000 orders maximum")
     return ("text/csv; charset=utf-8",out.getvalue().encode("utf-8-sig"))
 
@@ -401,8 +461,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy","no-referrer")
         if challenge: self.send_header("WWW-Authenticate",'Basic realm="VYRO private preview"')
         self.end_headers()
+        if self.command=="HEAD": return
         try: self.wfile.write(data)
         except (BrokenPipeError,ConnectionResetError): pass
+    def do_HEAD(self):
+        if urlsplit(self.path).path=="/":
+            return self.send(200,b"","text/plain; charset=utf-8")
+        return self.send(405,{"error":"Method not allowed"})
     def do_GET(self): self.handle_route(False)
     def do_POST(self): self.handle_route(True)
     def handle_route(self,post):
@@ -433,5 +498,5 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(500,{"error":"Server error. Try again."})
 if __name__=="__main__":
     port=int(os.environ.get("PORT","8000"))
-    print(f"VYRO LIVE 10.0 private test listening on {port}",flush=True)
+    print(f"VYRO LIVE 11.0 private test listening on {port}",flush=True)
     ThreadingHTTPServer(("0.0.0.0",port),Handler).serve_forever()
