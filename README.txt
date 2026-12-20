@@ -1,43 +1,50 @@
-VYRO LIVE 14.0 — Cloudflare Realtime TURN relay
-19 December 2026 | PRIVATE TEST ONLY | Mauritius, MUR
+VYRO LIVE 15.0 — Live commerce controls
+20 December 2026 | PRIVATE TEST ONLY | Mauritius, MUR
 
-PHASE 13 COMPLETE: Existing paid Render service and 1 GB /data disk.
-Keep the disk attached at /data. Do not change VYRO_DB or delete the disk.
-Current database ID was verified across a restart. Retain prior ZIP.
-End all test broadcasts before deploying. Never upload keys, passwords,
-database files or real customer information to the public GitHub repository.
+DEPLOY V15
+1. End your test broadcast on the laptop and leave it on the phone.
+2. Extract the ZIP to a fresh folder. Upload all 11 files inside it to
+   https://github.com/vyrolivemu-cell/vyro-live/upload/main
+   Commit directly to main: VYRO LIVE Version 15.0 upgrade.
+3. Wait for green Live in Render, then refresh the site (Ctrl+F5 on laptop):
+   https://vyro-live-2lvj.onrender.com/
+   Check that version 15.0 appears and existing products/accounts remain.
+4. Keep all four configured environment variables, preview and owner passwords,
+   Cloudflare TURN key ID and secret, and the 1 GB /data disk unchanged.
+   Do not delete the disk, change VYRO_DB or upload any secrets or database files.
+5. Verify the owner dashboard database ID still matches the existing installation.
+   Retain the previous working ZIP in case the upgrade needs to be rolled back.
 
-DEPLOY V14
-1. Extract ZIP to a fresh folder, select all 11 files inside the folder.
-   GitHub vyrolivemu-cell/vyro-live > Add file > Upload files.
-   Commit directly to main: VYRO LIVE Version 14.0 upgrade.
-2. Wait for green Live in Render. Existing database and schema are unchanged.
-   Refresh VYRO (Ctrl+F5) and verify version 14.0 and existing product.
-3. Cloudflare dashboard > Realtime > TURN Server > Create key (VYRO LIVE).
-   Save the key ID and secret privately. Never paste them in ChatGPT or GitHub.
-4. Render > vyro-live > Environment > Add variables:
-   VYRO_CF_TURN_KEY_ID = Cloudflare TURN key ID
-   VYRO_CF_TURN_SECRET = Cloudflare TURN key secret (full value)
-   Save both together; leave preview and owner passwords, VYRO_DB and disk unchanged.
-   The older VYRO_TURN_URLS / VYRO_TURN_SECRET must be absent when using Cloudflare.
-   STUN-only configurations may be retained. Do not share screenshots of values.
-5. Wait for Live; refresh owner dashboard. Infrastructure indicates Cloudflare
-   configured, unverified. This confirms settings only, not connectivity.
-6. Laptop: sign in seller, Studio > broadcast title, select product, Go live.
-   Phone: Wi-Fi off, 5G on, sign in as buyer, Live > Watch live. Unmute if desired.
-   Check real moving video/audio. Stop both sessions when finished.
-   If relay settings are incomplete or API request fails a clear error is shown.
-   Verify same database ID and product after deploy.
+PHASE 15 — TEST ON LAPTOP AND PHONE
+- Seller Studio: publish a second demo product, then start one live broadcast.
+- On the phone, join using the separate buyer account. Tap Unmute sound.
+- On the laptop, select a different available listing in Switch featured product
+  and click Feature selected product. The phone should show the new item,
+  price, photo and stock without restarting video.
+- The buyer can add the currently displayed item to the cart without leaving
+  the broadcast. Switch to another product and add it as well. View cart
+  and complete a simulated checkout with fictional details if desired.
+- Seller controls: Mute microphone / Unmute microphone and Turn camera off /
+  Turn camera on. The seller's local preview stays muted to avoid feedback.
+  Camera mute disables the outgoing video track while maintaining the connection;
+  End live releases the camera and microphone. On the phone, use Mute sound.
+- Live chat: seller can remove individual messages, pause all viewer comments
+  and resume comments. Seller announcements are still allowed during a pause.
+  Removed messages disappear from connected clients on the next poll.
+- Product selection is limited to the latest 100 available seller listings.
+  Hidden, paused, out-of-stock or another seller's listings cannot be featured.
+  A sold-out featured product is shown as sold out and cannot be added to cart.
+- Continue using a maximum of four viewers per broadcast. These are test rooms;
+  chat and broadcast state are temporary and lost on a restart or deploy.
+- Keep payments simulated. 5% commission, no seller subscription fee.
 
-The backend requests expiring credentials from Cloudflare after app sign-in.
-Key material remains on Render. Credentials last 2 hours; cached for 1 hour
-per signed-in account. The preview allows at most 200 cached users and four
-viewers per broadcast. Not a production-scale media architecture or billing cap.
-Standard WebRTC ICE selects a direct path when possible, relay when necessary.
-Cloudflare includes 1,000 GB/month across Realtime services, then usage charges.
-Monitor provider analytics and stop test broadcasts after use.
-Docs: https://developers.cloudflare.com/realtime/turn/generate-credentials/
-Pricing: https://developers.cloudflare.com/realtime/sfu/platform/pricing/
+CLOUDFLARE
+The successful Phase 14 Cloudflare TURN request and credential caching are
+intentionally unchanged. Long-lived secrets remain on Render. The startup
+version is 15.0; the relay request retains the verified 14.0 User-Agent.
+Cross-network video and sound worked in the prior release. Repeat that test
+after deployment. Only allow trusted test accounts, monitor relay usage and
+stop test broadcasts after use. Relay is not the same as a scalable SFU.
 
 FEATURES
 - Seller Studio product categories: Electronics, Fashion, Beauty, Home & Living,
@@ -103,8 +110,9 @@ Live video remains limited to four viewers in the single-instance WebRTC test.
 Cross-network TURN support requires a valid provisioned key and real browser verification.
 
 VALIDATION
-The existing marketplace, checkout and owner tests are run against this
-release. Mocked Cloudflare API tests check secure credential retrieval, caching,
-invalid settings, provider failure and auth. Only a real laptop/phone test
-can verify Cloudflare network connectivity. No live Cloudflare API or actual
-media connection was tested locally; no real payment integration.
+All seven local Python suites passed, including previous migration, persistent
+database, checkout, owner permissions, mocked Cloudflare credentials, signaling,
+new product switching and chat moderation, inventory and viewer limit tests.
+JavaScript syntax and static DOM IDs checked. Local browser media verification
+could not run because the Chromium executable is missing. Test on your actual
+laptop and phone after deploying. Real payments remain unimplemented.

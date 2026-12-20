@@ -96,7 +96,13 @@ function renderProducts(){
  $("productCount").textContent=list.length+" product"+(list.length===1?"":"s");
  $("products").replaceChildren(...(list.length?list.map(p=>productCard(p)):[empty(q||$("categoryFilter").value?"No matching products.":filter==="all"?"No products yet. Create your first listing in Studio.":"Nothing here yet. Like products or follow sellers to build your feed.")]));
 }
-async function loadProducts(){products=await api("products");renderProducts();renderCart();if(typeof updateLiveProduct==="function")updateLiveProduct()}
+async function loadProducts(){
+ const fresh=await api("products");
+ // Include cart listings that are outside the marketplace's latest 100.
+ if(me&&cart.length){const extra=await api("cart-products",{ids:cart.map(x=>x.id)});
+ for(const p of extra)if(!fresh.some(x=>x.id===p.id))fresh.push(p)}
+ products=fresh;renderProducts();renderCart();if(typeof updateLiveProduct==="function")updateLiveProduct()
+}
 async function loadMine(){
  if(!me)return;
  myProducts=await api("mine");
@@ -146,7 +152,7 @@ function showDetails(p){
  const buy=button("Add to cart","primary full",()=>{$("detailDialog").close();purchase(p.id)});buy.disabled=!p.stock||me?.id===p.seller;body.append(buy);$("detailDialog").showModal();
 }
 function freshKey(){return Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,"0")).join("")}
-function purchase(id){
+function purchase(id,stayLive=false){
  try{
  requireAccount();
  if(pendingCheckout)throw Error("A checkout is awaiting confirmation. Open Cart to retry it.");
@@ -155,8 +161,10 @@ function purchase(id){
  const row=cart.find(x=>x.id===id);
  if(row){if(row.quantity>=Math.min(p.stock,99))throw Error("Maximum available quantity reached.");row.quantity++}
  else{if(cart.length>=25)throw Error("The demo cart is limited to 25 products.");cart.push({id:p.id,name:p.name,price:p.price,quantity:1})}
- saveCart();navigate("cart");notice("Added to your cart.");
- }catch(e){notice(e.message,true)}
+ saveCart();
+ if(stayLive){renderCart();status("liveActionStatus","Added to your cart. Keep watching or open your cart.")}else{navigate("cart");notice("Added to your cart.")}
+ return true
+ }catch(e){if(stayLive)status("liveActionStatus",e.message,true);else notice(e.message,true);return false}
 }
 function changeQuantity(row,quantity){
  if(pendingCheckout)return;
@@ -276,7 +284,7 @@ function bind(){
  },"sellerMsg","Product published successfully.")};
  $("startForm").onsubmit=e=>{e.preventDefault();task("start-live",startLive,"studioLiveStatus","Broadcast started.")};
  $("endLive").onclick=()=>task("end-live",async()=>{await stopLive();await listLive()},"globalStatus","Broadcast left.");
- $("chatForm").onsubmit=e=>{e.preventDefault();task("chat",sendChat,"globalStatus","Comment sent.")};
+ $("chatForm").onsubmit=e=>{e.preventDefault();task("chat",sendChat,"liveActionStatus","Comment sent.")};
  $("playVideo").onclick=()=>tryPlay();
 }
 document.addEventListener("DOMContentLoaded",async()=>{

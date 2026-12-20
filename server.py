@@ -1,4 +1,4 @@
-"""VYRO LIVE 14.0 — password-protected single-instance test service."""
+"""VYRO LIVE 15.0 — password-protected single-instance test service."""
 import csv, io, base64, hashlib, hmac, json, os, secrets, sqlite3, threading, time
 from contextlib import contextmanager
 from pathlib import Path
@@ -125,7 +125,7 @@ def shop_name(c, uid):
     row=c.execute("SELECT shop FROM profiles WHERE uid=?", (uid,)).fetchone()
     return row["shop"] if row else f"Seller {uid}"
 
-def product_list(c, uid, only=None):
+def product_list(c, uid, only=None, ids=None):
     sql = """SELECT p.id,p.uid AS seller,p.name,p.price,p.stock,p.hidden,p.paused,p.revision,p.category,p.description,
              COALESCE(pr.shop,'Seller '||p.uid) AS shop,COALESCE(pr.bio,'') AS bio,
              ((p.hidden=0 AND p.paused=0 AND u.suspended=0) AND EXISTS(SELECT 1 FROM photos WHERE pid=p.id)) AS has_photo,
@@ -137,6 +137,10 @@ def product_list(c, uid, only=None):
     params=[uid,uid]
     if only is not None: sql+=" WHERE p.uid=?"; params.append(only)
     else: sql+=" WHERE p.hidden=0 AND p.paused=0 AND u.suspended=0"
+    if ids is not None:
+        if not ids: return []
+        sql+=" AND p.id IN ("+",".join("?" for _ in ids)+")"
+        params.extend(ids)
     return [dict(r) for r in c.execute(sql+" ORDER BY p.id DESC LIMIT 100",params)]
 
 # Cloudflare credentials are issued only after marketplace sign-in.
@@ -292,7 +296,7 @@ def live(path, post, d, uid):
                 if r["owner"]==uid: del rooms[k]
             require(len(rooms)<20,"Preview broadcast limit reached")
             k=secrets.token_urlsafe(12)
-            rooms[k]={"owner":uid,"title":title,"product":product,"shop":shop,"seen":now,"members":{},"messages":[],"hostqueue":[]}
+            rooms[k]={"owner":uid,"title":title,"product":product,"shop":shop,"seen":now,"members":{},"messages":[],"hostqueue":[],"chat_paused":False,"message_id":0}
             return {"id":k}
         require(post,"Method not allowed",405)
         k=d.get("room"); r=rooms.get(k)
@@ -323,7 +327,35 @@ def live(path, post, d, uid):
         if path=="poll":
             q=r["hostqueue"] if is_host else member["queue"]
             events=q[:]; q.clear()
-            return {"peers":list(r["members"]) if is_host else [],"events":events,"messages":r["messages"][-50:],"viewers":len(r["members"])}
+            with db() as c:
+                featured=product_list(c,uid,ids=[r["product"]])
+                catalog=[dict(p) for p in c.execute(
+                    "SELECT id,name,price,stock FROM products WHERE uid=? AND hidden=0 AND paused=0 AND stock>0 ORDER BY id DESC LIMIT 100",
+                    (uid,))] if is_host else []
+            return {"peers":list(r["members"]) if is_host else [],"events":events,
+                    "messages":r["messages"][-50:],"viewers":len(r["members"]),
+                    "product":r["product"],"featuredProduct":featured[0] if featured else None,
+                    "catalog":catalog,"chatPaused":r["chat_paused"]}
+        if path=="pin":
+            require(is_host,"Only the seller can feature products",403)
+            product=d.get("product")
+            require(type(product)==int,"Choose a product")
+            with db() as c:
+                require(c.execute("SELECT id FROM products WHERE id=? AND uid=? AND hidden=0 AND paused=0 AND stock>0",
+                    (product,uid)).fetchone(),"Choose an available product from your own shop")
+            r["product"]=product
+            return {"ok":True}
+        if path=="chat-pause":
+            require(is_host,"Only the seller can moderate chat",403)
+            require(type(d.get("paused"))==bool,"Invalid chat setting")
+            r["chat_paused"]=d["paused"]
+            return {"ok":True}
+        if path=="chat-remove":
+            require(is_host,"Only the seller can moderate chat",403)
+            mid=d.get("id")
+            require(type(mid)==int,"Invalid message")
+            r["messages"]=[m for m in r["messages"] if m["id"]!=mid]
+            return {"ok":True}
         if path=="signal":
             m=r["members"].get(d.get("peer"))
             require(m,"Viewer disconnected",404)
@@ -335,8 +367,10 @@ def live(path, post, d, uid):
             require(len(q)<300,"Signaling queue full")
             q.append({"peer":d["peer"],"signal":s}); return {"ok":True}
         if path=="chat":
+            require(is_host or not r["chat_paused"],"The seller has paused viewer chat",403)
             message=clean(d.get("text"),300)
-            r["messages"].append({"user":r["shop"] if is_host else f"Viewer {uid}","text":message})
+            r["message_id"]+=1
+            r["messages"].append({"id":r["message_id"],"user":r["shop"] if is_host else f"Viewer {uid}","text":message})
             r["messages"]=r["messages"][-50:]
             return {"ok":True}
         raise Problem("Unknown live action",404)
@@ -385,6 +419,10 @@ def route(path, post, d, session):
         if path=="/api/ice" and not post: return ice_config(uid)
         if path.startswith("/api/live/"): return live(path[10:],post,d,uid)
         if path=="/api/mine" and not post: return product_list(c,uid,uid)
+        if path=="/api/cart-products" and post:
+            ids=d.get("ids")
+            require(isinstance(ids,list) and len(ids)<=25 and all(type(pid)==int for pid in ids),"Invalid cart")
+            return product_list(c,uid,ids=ids)
         if path=="/api/products" and post:
             name=clean(d.get("name"),120); price=d.get("price"); stock=d.get("stock")
             require(type(price)==int and 0<price<=100000000 and type(stock)==int and 0<stock<=100000,"Enter valid price and stock")
@@ -678,5 +716,5 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(500,{"error":"Server error. Try again."})
 if __name__=="__main__":
     port=int(os.environ.get("PORT","8000"))
-    print(f"VYRO LIVE 14.0 private test with relay request fix listening on {port}",flush=True)
+    print(f"VYRO LIVE 15.0 private test listening on {port}",flush=True)
     ThreadingHTTPServer(("0.0.0.0",port),Handler).serve_forever()
