@@ -1,4 +1,4 @@
-"""VYRO LIVE 15.0 — password-protected single-instance test service."""
+"""VYRO LIVE 16.0 — password-protected single-instance test service."""
 import csv, io, base64, hashlib, hmac, json, os, secrets, sqlite3, threading, time
 from contextlib import contextmanager
 from pathlib import Path
@@ -91,6 +91,20 @@ with db() as c:
         uid INTEGER NOT NULL, request_key TEXT NOT NULL,
         fingerprint TEXT NOT NULL, receipt TEXT NOT NULL,
         PRIMARY KEY(uid,request_key))""")
+    c.execute("""CREATE TABLE IF NOT EXISTS notifications(
+        id INTEGER PRIMARY KEY, uid INTEGER NOT NULL REFERENCES users(id),
+        order_id INTEGER NOT NULL REFERENCES orders(id), event TEXT NOT NULL,
+        created_at INTEGER NOT NULL, read_at INTEGER,
+        UNIQUE(uid,order_id,event))""")
+    c.execute("CREATE INDEX IF NOT EXISTS notifications_user ON notifications(uid,id)")
+    c.execute("""CREATE TABLE IF NOT EXISTS reviews(
+        order_id INTEGER PRIMARY KEY REFERENCES orders(id), seller INTEGER NOT NULL REFERENCES users(id),
+        rating INTEGER NOT NULL CHECK(rating BETWEEN 1 AND 5), comment TEXT NOT NULL,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, hidden INTEGER NOT NULL DEFAULT 0)""")
+    c.execute("CREATE INDEX IF NOT EXISTS reviews_seller ON reviews(seller,hidden)")
+    # Backfill pending sales once, without re-marking read notifications on restart.
+    c.execute("""INSERT OR IGNORE INTO notifications(uid,order_id,event,created_at)
+        SELECT seller,id,'new_sale',COALESCE(created_at,?) FROM orders WHERE delivery_status='placed'""",(int(time.time()),))
     c.execute("DELETE FROM sessions WHERE expires<=?", (int(time.time()),))
 
 class Problem(Exception):
@@ -132,7 +146,9 @@ def product_list(c, uid, only=None, ids=None):
              EXISTS(SELECT 1 FROM photos WHERE pid=p.id) AS photo_exists,
              (SELECT COUNT(*) FROM likes WHERE pid=p.id) AS likes,
              EXISTS(SELECT 1 FROM likes WHERE pid=p.id AND uid=?) AS liked,
-             EXISTS(SELECT 1 FROM follows WHERE seller=p.uid AND uid=?) AS following
+             EXISTS(SELECT 1 FROM follows WHERE seller=p.uid AND uid=?) AS following,
+             (SELECT COUNT(*) FROM reviews WHERE seller=p.uid AND hidden=0) AS review_count,
+             (SELECT AVG(rating) FROM reviews WHERE seller=p.uid AND hidden=0) AS seller_rating
              FROM products p JOIN users u ON u.id=p.uid LEFT JOIN profiles pr ON p.uid=pr.uid"""
     params=[uid,uid]
     if only is not None: sql+=" WHERE p.uid=?"; params.append(only)
@@ -375,6 +391,35 @@ def live(path, post, d, uid):
             return {"ok":True}
         raise Problem("Unknown live action",404)
 
+def notify_order(c, uid, order_id, event, now):
+    c.execute("INSERT OR IGNORE INTO notifications(uid,order_id,event,created_at) VALUES(?,?,?,?)",
+              (uid,order_id,event,now))
+
+def seller_dashboard(c, uid, now):
+    result={}
+    for period,days in (("all",None),("week",7),("month",30)):
+        clause="seller=?"; args=[uid]
+        if days is not None: clause+=" AND created_at>=?"; args.append(now-days*86400)
+        sums=dict(c.execute("SELECT COUNT(*) AS orders, COALESCE(SUM(amount),0) AS gross, COALESCE(SUM(commission),0) AS commission, COALESCE(SUM(quantity),0) AS units FROM orders WHERE "+clause,args).fetchone())
+        sums["share"]=sums["gross"]-sums["commission"]
+        sums["items"]=[dict(r) for r in c.execute("SELECT product AS name,SUM(quantity) AS units,SUM(amount) AS gross FROM orders WHERE "+clause+" GROUP BY product ORDER BY units DESC,gross DESC,product LIMIT 5",args)]
+        result[period]=sums
+    fulfillment={r["delivery_status"]:r["n"] for r in c.execute("SELECT delivery_status,COUNT(*) AS n FROM orders WHERE seller=? GROUP BY delivery_status",(uid,))}
+    inventory=dict(c.execute("""SELECT COUNT(*) AS total,
+        COALESCE(SUM(CASE WHEN hidden=0 AND paused=0 AND stock BETWEEN 1 AND 5 THEN 1 ELSE 0 END),0) AS low,
+        COALESCE(SUM(CASE WHEN hidden=0 AND paused=0 AND stock=0 THEN 1 ELSE 0 END),0) AS soldout
+        FROM products WHERE uid=?""",(uid,)).fetchone())
+    rating=dict(c.execute("SELECT COUNT(*) AS count,AVG(rating) AS average FROM reviews WHERE seller=? AND hidden=0",(uid,)).fetchone())
+    return {"periods":result,"fulfillment":fulfillment,"inventory":inventory,"rating":rating}
+
+def seller_reviews(c, seller):
+    require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0",(seller,)).fetchone(),"Shop unavailable",404)
+    summary=dict(c.execute("SELECT COUNT(*) AS count,AVG(rating) AS average FROM reviews WHERE seller=? AND hidden=0",(seller,)).fetchone())
+    rows=[dict(r) for r in c.execute("""SELECT r.rating,r.comment,r.updated_at,o.product
+        FROM reviews r JOIN orders o ON o.id=r.order_id
+        WHERE r.seller=? AND r.hidden=0 ORDER BY r.updated_at DESC,r.order_id DESC LIMIT 30""",(seller,))]
+    return {**summary,"reviews":rows}
+
 def route(path, post, d, session):
     with db() as c:
         now=int(time.time())
@@ -396,6 +441,9 @@ def route(path, post, d, session):
             c.execute("INSERT INTO sessions(token,uid,expires) VALUES(?,?,?)",(token,user["id"],now+86400))
             return {"token":token}
         if path=="/api/products" and not post: return product_list(c,uid)
+        if path.startswith("/api/seller-reviews/") and not post:
+            seller=int(path.rsplit("/",1)[-1])
+            return seller_reviews(c,seller)
         if path.startswith("/api/photo/") and not post:
             pid=path.rsplit("/",1)[1]; require(pid.isdecimal(),"Not found",404)
             img=c.execute("SELECT ph.jpeg FROM photos ph JOIN products p ON p.id=ph.pid JOIN users u ON u.id=p.uid WHERE ph.pid=? AND p.hidden=0 AND p.paused=0 AND u.suspended=0",(pid,)).fetchone()
@@ -419,6 +467,44 @@ def route(path, post, d, session):
         if path=="/api/ice" and not post: return ice_config(uid)
         if path.startswith("/api/live/"): return live(path[10:],post,d,uid)
         if path=="/api/mine" and not post: return product_list(c,uid,uid)
+        if path=="/api/seller-dashboard" and not post: return seller_dashboard(c,uid,now)
+        if path=="/api/notifications" and not post:
+            rows=[dict(r) for r in c.execute("""SELECT n.id,n.order_id,n.event,n.created_at,n.read_at,o.product
+                FROM notifications n JOIN orders o ON o.id=n.order_id WHERE n.uid=? ORDER BY n.id DESC LIMIT 50""",(uid,))]
+            unread=c.execute("SELECT COUNT(*) FROM notifications WHERE uid=? AND read_at IS NULL",(uid,)).fetchone()[0]
+            return {"items":rows,"unread":unread}
+        if path=="/api/notifications/read" and post:
+            n=d.get("id"); through=d.get("through")
+            require((type(n)==int and n>0 and through is None) or (n is None and type(through)==int and through>0),"Invalid notification")
+            if n is not None:
+                require(c.execute("SELECT id FROM notifications WHERE id=? AND uid=?",(n,uid)).fetchone(),"Notification unavailable",404)
+                c.execute("UPDATE notifications SET read_at=COALESCE(read_at,?) WHERE id=? AND uid=?",(now,n,uid))
+            else:
+                c.execute("UPDATE notifications SET read_at=COALESCE(read_at,?) WHERE id<=? AND uid=?",(now,through,uid))
+            return {"ok":True}
+        if path=="/api/review" and post:
+            oid=d.get("order_id"); rating=d.get("rating")
+            require(type(oid)==int and type(rating)==int and 1<=rating<=5,"Choose a rating from 1 to 5")
+            comment=clean(d.get("comment",""),400,0)
+            c.execute("BEGIN IMMEDIATE")
+            require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0",(uid,)).fetchone(),"Account unavailable",403)
+            order=c.execute("SELECT seller,buyer,delivery_status FROM orders WHERE id=? AND buyer=?",(oid,uid)).fetchone()
+            require(order and order["seller"]!=uid,"Purchase not found",404)
+            require(order["delivery_status"]=="delivered","Only delivered demo orders can be reviewed",409)
+            c.execute("""INSERT INTO reviews(order_id,seller,rating,comment,created_at,updated_at) VALUES(?,?,?,?,?,?)
+                ON CONFLICT(order_id) DO UPDATE SET rating=excluded.rating,comment=excluded.comment,updated_at=excluded.updated_at""",
+                (oid,order["seller"],rating,comment,now,now))
+            return {"ok":True}
+        if path=="/api/product/stock" and post:
+            pid=d.get("id"); rev=d.get("revision"); stock=d.get("stock")
+            require(type(pid)==int and type(rev)==int and type(stock)==int and 0<=stock<=100000,"Enter valid stock")
+            c.execute("BEGIN IMMEDIATE")
+            require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0",(uid,)).fetchone(),"Account unavailable",403)
+            product=c.execute("SELECT revision FROM products WHERE id=? AND uid=?",(pid,uid)).fetchone()
+            require(product,"Your listing was not found",404)
+            require(product["revision"]==rev,"Stock changed. Refresh inventory before editing.",409)
+            c.execute("UPDATE products SET stock=?,revision=revision+1 WHERE id=?",(stock,pid))
+            return {"ok":True}
         if path=="/api/cart-products" and post:
             ids=d.get("ids")
             require(isinstance(ids,list) and len(ids)<=25 and all(type(pid)==int for pid in ids),"Invalid cart")
@@ -480,6 +566,7 @@ def route(path, post, d, session):
             commission=(p["price"]*5+50)//100
             order=c.execute("INSERT INTO orders(buyer,seller,product,amount,commission,created_at,quantity,unit_price) VALUES(?,?,?,?,?,?,1,?)",(uid,p["uid"],p["name"],p["price"],commission,now,p["price"])).lastrowid
             c.execute("INSERT INTO order_events(order_id,status,created_at) VALUES(?,?,?)",(order,"placed",now))
+            notify_order(c,p["uid"],order,"new_sale",now)
             return {"ok":True,"order":order,"amount":p["price"],"commission":commission}
         if path=="/api/checkout" and post:
             key=clean(d.get("key"),64,16)
@@ -519,14 +606,18 @@ def route(path, post, d, session):
                 oid=c.execute("""INSERT INTO orders(buyer,seller,product,amount,commission,created_at,quantity,unit_price,checkout_id,demo_recipient,demo_address,demo_area)
                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",(uid,p["uid"],p["name"],amount,commission,now,qty,p["price"],checkout_id,recipient,address,area)).lastrowid
                 c.execute("INSERT INTO order_events(order_id,status,created_at) VALUES(?,?,?)",(oid,"placed",now))
+                notify_order(c,p["uid"],oid,"new_sale",now)
                 result["orders"].append(oid);result["amount"]+=amount;result["commission"]+=commission
             c.execute("INSERT INTO checkouts(uid,request_key,fingerprint,receipt) VALUES(?,?,?,?)",(uid,key,fingerprint,json.dumps(result)))
             return result
         if path=="/api/orders" and not post:
             rows=[dict(r) for r in c.execute("""SELECT o.id,o.product,o.amount,o.commission,o.created_at,o.delivery_status,o.updated_at,o.quantity,o.unit_price,o.checkout_id,o.demo_recipient,o.demo_address,o.demo_area,
                 CASE WHEN o.seller=? THEN 'Sale' ELSE 'Purchase' END AS role,
-                COALESCE(pr.shop,'Seller '||o.seller) AS shop
-                FROM orders o LEFT JOIN profiles pr ON pr.uid=o.seller WHERE o.buyer=? OR o.seller=? ORDER BY o.id DESC""",(uid,uid,uid))]
+                COALESCE(pr.shop,'Seller '||o.seller) AS shop,
+                r.rating AS review_rating,r.comment AS review_comment,r.hidden AS review_hidden
+                FROM orders o LEFT JOIN profiles pr ON pr.uid=o.seller
+                LEFT JOIN reviews r ON r.order_id=o.id AND o.buyer=?
+                WHERE o.buyer=? OR o.seller=? ORDER BY o.id DESC""",(uid,uid,uid,uid))]
             for row in rows:
                 row["history"]=[dict(r) for r in c.execute("SELECT status,created_at FROM order_events WHERE order_id=? ORDER BY id",(row["id"],))]
             return rows
@@ -541,6 +632,7 @@ def route(path, post, d, session):
             require(transitions.get(order["delivery_status"])==target,"Refresh Orders. Follow the next delivery step.",409)
             c.execute("UPDATE orders SET delivery_status=?,updated_at=? WHERE id=?",(target,now,oid))
             c.execute("INSERT INTO order_events(order_id,status,created_at) VALUES(?,?,?)",(oid,target,now))
+            notify_order(c,order["buyer"],oid,target,now)
             return {"ok":True}
         raise Problem("Not found",404)
 
@@ -605,13 +697,16 @@ def owner_overview():
             LEFT JOIN profiles pr ON pr.uid=p.uid ORDER BY p.id DESC LIMIT 250""")]
         orders=[dict(r) for r in c.execute("""SELECT id,buyer,seller,product,amount,commission,created_at,delivery_status,updated_at,quantity,unit_price,checkout_id
             FROM orders ORDER BY id DESC LIMIT 250""")]
+        reviews=[dict(r) for r in c.execute("""SELECT r.order_id,r.rating,r.comment,r.hidden,r.updated_at,r.seller,o.product,
+            COALESCE(pr.shop,'Seller '||r.seller) AS shop
+            FROM reviews r JOIN orders o ON o.id=r.order_id LEFT JOIN profiles pr ON pr.uid=r.seller ORDER BY r.updated_at DESC,r.order_id DESC LIMIT 250""")]
         audit=[dict(r) for r in c.execute("SELECT id,action,target,created_at FROM owner_audit ORDER BY id DESC LIMIT 100")]
         storage=dict(c.execute("SELECT identifier,created_at FROM storage_meta WHERE id=1").fetchone())
     with lock:
         prune_rooms()
         active=[{"id":rid,"title":r["title"],"seller":r["owner"],"shop":r["shop"],"product":r["product"],"viewers":len(r["members"])} for rid,r in rooms.items()]
     return {"metrics":{**sums,**counts,"seller_share":sums["gross"]-sums["commission"],"live":len(active),
-        "viewers":sum(x["viewers"] for x in active)},"users":users,"listings":listings,"orders":orders,"broadcasts":active,"audit":audit,
+        "viewers":sum(x["viewers"] for x in active)},"users":users,"listings":listings,"orders":orders,"broadcasts":active,"audit":audit,"reviews":reviews,
         "relayConfigured":CF_READY or (not CF_REQUESTED and bool(TURN)),"relayProvider":"Cloudflare" if CF_READY else ("Custom TURN" if TURN and not CF_REQUESTED else ""),"relaySettingsError":CF_REQUESTED and not CF_READY,"databaseDirectory":str(DB.parent),"storage":storage,"limit":250}
 
 def csv_cell(value):
@@ -657,6 +752,14 @@ def owner_route(path,post,d,token):
             c.execute("UPDATE products SET hidden=? WHERE id=?",(int(state),pid))
             owner_audit(c,"Hide product" if state else "Restore product",pid)
         if state: close_moderated_rooms(product=pid)
+        return {"ok":True}
+    if path=="review" and post:
+        oid=d.get("id"); state=d.get("hidden")
+        require(type(oid)==int and type(state)==bool,"Invalid review action")
+        with db() as c:
+            require(c.execute("SELECT order_id FROM reviews WHERE order_id=?",(oid,)).fetchone(),"Review not found",404)
+            c.execute("UPDATE reviews SET hidden=? WHERE order_id=?",(int(state),oid))
+            owner_audit(c,"Hide review" if state else "Restore review",oid)
         return {"ok":True}
     if path=="broadcast" and post:
         rid=clean(d.get("id"),100)
@@ -716,5 +819,5 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(500,{"error":"Server error. Try again."})
 if __name__=="__main__":
     port=int(os.environ.get("PORT","8000"))
-    print(f"VYRO LIVE 15.0 private test listening on {port}",flush=True)
+    print(f"VYRO LIVE 16.0 private test listening on {port}",flush=True)
     ThreadingHTTPServer(("0.0.0.0",port),Handler).serve_forever()

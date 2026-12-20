@@ -1,19 +1,66 @@
-VYRO LIVE 15.0 — Live commerce controls
+VYRO LIVE 16.0 — Seller dashboard, order updates, reviews and inventory
 20 December 2026 | PRIVATE TEST ONLY | Mauritius, MUR
 
-DEPLOY V15
-1. End your test broadcast on the laptop and leave it on the phone.
-2. Extract the ZIP to a fresh folder. Upload all 11 files inside it to
+DEPLOY V16
+1. End any active test broadcast and leave the broadcast on your phone.
+2. Extract the ZIP into a fresh folder. Upload all 11 files inside to
    https://github.com/vyrolivemu-cell/vyro-live/upload/main
-   Commit directly to main: VYRO LIVE Version 15.0 upgrade.
-3. Wait for green Live in Render, then refresh the site (Ctrl+F5 on laptop):
+   Commit to main: VYRO LIVE Version 16.0 upgrade.
+3. Wait for green Live in Render, then press Ctrl+F5 on the laptop.
    https://vyro-live-2lvj.onrender.com/
-   Check that version 15.0 appears and existing products/accounts remain.
-4. Keep all four configured environment variables, preview and owner passwords,
-   Cloudflare TURN key ID and secret, and the 1 GB /data disk unchanged.
-   Do not delete the disk, change VYRO_DB or upload any secrets or database files.
-5. Verify the owner dashboard database ID still matches the existing installation.
-   Retain the previous working ZIP in case the upgrade needs to be rolled back.
+4. Do not change your four configured environment variables, preview/owner
+   passwords, Cloudflare TURN credentials, VYRO_DB or 1 GB /data disk.
+   Do not upload passwords, keys, actual customer information or a database.
+5. Check owner dashboard: database ID, existing demo sales, commission and
+   accounts should remain the same. Retain the previous working ZIP.
+   Two new tables are created in the existing database; orders are not deleted.
+
+PHASE 16 — WHAT TO TEST
+- Seller Studio now shows sales overview. For the two existing demo sales from
+  the Phase 15 test, expect Rs 4,000 gross, Rs 200 commission, and Rs 3,800
+  seller share if no additional transactions have been recorded.
+- View all time, last 7 days, or last 30 days (rolling windows). All-time
+  includes orders with unknown dates; rolling windows omit those. Best-selling
+  items group by the product name recorded on the order, including older orders.
+  Fulfillment is all-time, not filtered by the selected sales period.
+- Updates button in the top bar shows unread order notifications. Existing
+  outstanding orders still at "placed" receive a one-time backfill. New demo
+  purchases produce a seller update; later delivery status changes produce
+  buyer updates. Updates refresh every 15 seconds while the site is visible.
+  Open an update to view the order, mark read or mark all as read. The panel
+  shows latest 50 notifications; unread count covers all. Read status survives
+  restarts. There are no push, text or email notifications.
+- From seller Studio > Manage outstanding sales, filter orders by delivery
+  status and search by product, order ID or checkout reference. Use the existing
+  step-by-step simulated status: Confirmed, Packed, Dispatched, Delivered.
+- Inventory & listings: search the latest 100 listings; filter available,
+  low stock (1–5), sold out, paused or hidden. Dashboard totals count all
+  seller listings. Update stock directly; concurrent purchases or edits reject
+  stale quantities and reload the current stock. No stock is reserved by carts.
+- Buyer: Orders > delivered demo purchase > Write a review. Select stars and
+  enter optional demo feedback without personal information. Only the actual
+  buyer of a delivered order can post or edit its single review. Ratings are
+  shop-wide, not individual product ratings, and are visible on marketplace
+  cards and in View details. Reviews are explicitly demo reviews.
+- Owner: Reviews tab, Hide or Restore. Hidden reviews are excluded from public
+  ratings; edits by buyers cannot automatically restore a hidden review.
+  The product detail panel shows the latest 30 visible reviews per shop.
+- Seller Studio and account data remain private to the signed-in account.
+  Existing live camera, microphone, product switching and chat controls stay
+  unchanged. The Cloudflare TURN request remains exactly as in the working
+  Phase 14/15 relay implementation.
+
+PAYMENT READINESS — NOT AN ACTIVE PAYMENT INTEGRATION
+Keep checkout limited to fictional details and demo payments. For a real
+  launch, select a suitable payment/acquiring provider for Mauritius, complete
+  provider onboarding and design a separate real-money transaction workflow.
+  Encrypt and keep credentials server-side; use hosted/tokenized checkout
+  rather than collecting card numbers; validate signed provider callbacks;
+  record idempotent payment, settlement, refund and chargeback states;
+  reconcile successful payments with orders and inventory; establish seller
+  payouts, refund/delivery terms, privacy and user support. Existing 5% demo
+  commission is unchanged. No payment provider, money transfer, payout or
+  recurring subscription is connected in this release.
 
 PHASE 15 — TEST ON LAPTOP AND PHONE
 - Seller Studio: publish a second demo product, then start one live broadcast.
@@ -110,9 +157,10 @@ Live video remains limited to four viewers in the single-instance WebRTC test.
 Cross-network TURN support requires a valid provisioned key and real browser verification.
 
 VALIDATION
-All seven local Python suites passed, including previous migration, persistent
-database, checkout, owner permissions, mocked Cloudflare credentials, signaling,
-new product switching and chat moderation, inventory and viewer limit tests.
-JavaScript syntax and static DOM IDs checked. Local browser media verification
-could not run because the Chromium executable is missing. Test on your actual
-laptop and phone after deploying. Real payments remain unimplemented.
+All eight local Python suites passed, including v15-to-v16 migration, database
+ID, old orders, notifications, review eligibility and owner moderation, stock
+conflicts, sales periods, persistence and existing streaming/checkout regressions.
+JavaScript syntax, static DOM references, and Node client rendering smoke tests
+passed. Local Chromium was unavailable, so real browser and camera verification
+is still needed on the actual laptop and phone after deploy.
+Live broadcasts remain at four viewers each; payment processing is demo-only.

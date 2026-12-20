@@ -10,7 +10,7 @@ function label(text,cls=""){return el("span","pill "+cls,text)}
 function msg(text,error=false){const e=$("ownerNotice");e.textContent=text;e.classList.toggle("error",error);e.hidden=!text}
 function showGate(message=""){
  ownerToken="";snapshot=null;
- for(const id of ["ownerOrders","ownerUsers","ownerListings","ownerBroadcasts","ownerAudit"])$(id).replaceChildren();
+ for(const id of ["ownerOrders","ownerUsers","ownerListings","ownerBroadcasts","ownerAudit","ownerReviews"])$(id).replaceChildren();
  $("ownerDashboard").hidden=true;$("ownerLogout").hidden=true;$("ownerGate").hidden=false;$("ownerPassword").value="";
  if(message)msg(message,true);else msg("")
 }
@@ -86,6 +86,12 @@ function renderBroadcasts(){
  const rows=snapshot.broadcasts.map(r=>[longText(r.title),longText(r.shop),"#"+r.product,number(r.viewers),label("LIVE","green"),action("End live",true,()=>moderation("broadcast",{id:r.id},"End this test broadcast for the host and connected viewers?","Broadcast ended."))]);
  table("ownerBroadcasts",["Broadcast","Seller","Product ID","Viewers","Status","Action"],rows,"No active broadcasts.")
 }
+function renderReviews(){
+ if(!snapshot)return;
+ const rows=(snapshot.reviews||[]).map(r=>["#"+r.order_id,date(r.updated_at),longText(r.shop),longText(r.product),r.rating+"/5",longText(r.comment||"—"),r.hidden?label("Hidden","red"):label("Visible","green"),
+ action(r.hidden?"Restore":"Hide",!r.hidden,()=>moderation("review",{id:r.order_id,hidden:!r.hidden},r.hidden?"Restore this review to the shop rating?":"Hide this review and exclude it from the displayed shop rating?",r.hidden?"Review restored.":"Review hidden."))]);
+ table("ownerReviews",["Order","Updated (MU)","Shop","Product","Rating","Review","Status","Action"],rows,"No demo reviews yet.")
+}
 function renderAudit(){
  if(!snapshot)return;
  table("ownerAudit",["Time (MU)","Action","Target"],snapshot.audit.map(a=>[date(a.created_at),longText(a.action),longText(a.target)]),"No owner moderation or export actions yet.")
@@ -99,7 +105,7 @@ function render(){
  txt("splitSellerValue",money(m.seller_share));txt("splitVyroValue",money(m.commission));
  txt("relayStatus",snapshot.relaySettingsError?"Check settings":snapshot.relayConfigured?((snapshot.relayProvider||"TURN")+" · configured, unverified"):"Not configured");$("relayStatus").className="pill "+(snapshot.relayConfigured?"green":"amber");
  txt("dbPath","SQLite · "+snapshot.databaseDirectory);txt("storageId",snapshot.storage.identifier);txt("storageDate",date(snapshot.storage.created_at));
- renderOrders();renderUsers();renderListings();renderBroadcasts();renderAudit();
+ renderOrders();renderUsers();renderListings();renderBroadcasts();renderReviews();renderAudit();
 }
 async function refresh(){snapshot=await api("overview");render()}
 async function unlock(){
