@@ -147,8 +147,9 @@ function renderListings(){
 }
 function renderBroadcasts(){
  if(!snapshot)return;
- const rows=snapshot.broadcasts.map(r=>[longText(r.title),longText(r.shop),"#"+r.product,number(r.viewers),label("LIVE","green"),action("End live",true,()=>moderation("broadcast",{id:r.id},"End this test broadcast for the host and connected viewers?","Broadcast ended."))]);
- table("ownerBroadcasts",["Broadcast","Seller","Product ID","Viewers","Status","Action"],rows,"No active broadcasts.")
+ const modes={saver:"Data saver",balanced:"Balanced",hd:"HD test"};
+ const rows=snapshot.broadcasts.map(r=>[longText(r.title),longText(r.shop),"#"+r.product,number(r.viewers)+" / "+number(r.limit||4),number(r.connected),number(r.reconnecting),number(r.peak),number(r.rejoins),modes[r.quality]||"Balanced",Math.floor((r.uptime||0)/60)+"m "+((r.uptime||0)%60)+"s",label((r.host_age||0)>15?"Host poll delayed":"LIVE",(r.host_age||0)>15?"amber":"green"),action("End live",true,()=>moderation("broadcast",{id:r.id},"End this test broadcast for the host and connected viewers?","Broadcast ended."))]);
+ table("ownerBroadcasts",["Broadcast","Seller","Product ID","Joined / cap","Reported connected","Reconnecting","Peak","Rejoins","Preset","Uptime","Status","Action"],rows,"No active broadcasts.")
 }
 function renderReviews(){
  if(!snapshot)return;
@@ -163,7 +164,7 @@ function renderAudit(){
 function render(){
  const m=snapshot.metrics;
  txt("kCommission",money(m.commission));txt("kGross",money(m.gross));txt("kShare",money(m.seller_share));txt("kOrderCount",number(m.orders)+" demo orders");txt("kUsers",number(m.accounts));txt("kSuspended",number(m.suspended)+" suspended");
- txt("kSellers",number(m.sellers));txt("kBuyers",number(m.buyers));txt("kListings",number(m.visible_products));txt("kLive",number(m.live));txt("kViewers",number(m.viewers));
+ txt("kSellers",number(m.sellers));txt("kBuyers",number(m.buyers));txt("kListings",number(m.visible_products));txt("kLive",number(m.live));txt("kViewers",number(m.viewers));txt("liveGlobalCapacity",number(m.viewers)+" / "+number(m.preview_viewer_limit||24));txt("liveConnected",number(m.connected_viewers));txt("liveRoomsCount",number(m.live));
  const sellerPercent=m.gross?m.seller_share/m.gross*100:0,vyroPercent=m.gross?m.commission/m.gross*100:0;
  $("splitSeller").style.width=sellerPercent+"%";$("splitVyro").style.width=vyroPercent+"%";
  txt("splitSellerValue",money(m.seller_share));txt("splitVyroValue",money(m.commission));

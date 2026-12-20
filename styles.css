@@ -60,3 +60,8 @@
 .case-panel p{margin:0;overflow-wrap:anywhere}.case-panel .delivery-pill{justify-self:start}.case-note{white-space:pre-wrap;overflow-wrap:anywhere}
 .refund-summary{padding:10px 12px;border-left:3px solid #8663d9;line-height:1.6;overflow-wrap:anywhere}
 .case-panel textarea{width:100%}.case-panel .seller-owner-actions{flex-wrap:wrap}
+
+/* Phase 20 live preview telemetry */
+.live-health{border:1px solid var(--line);border-radius:12px;background:var(--bg);padding:12px;display:grid;gap:5px;min-width:0}
+.live-health strong{font-size:14px}.live-health p{margin:0;overflow-wrap:anywhere;font-size:12px}.live-controls{flex-wrap:wrap}
+@media(max-width:600px){.video-title{gap:3px;font-size:11px}.live-health{padding:10px}}

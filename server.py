@@ -1,4 +1,4 @@
-"""VYRO LIVE 19.0 — password-protected single-instance test service."""
+"""VYRO LIVE 20.0 — password-protected single-instance test service."""
 import csv, io, base64, hashlib, hmac, json, os, secrets, sqlite3, threading, time
 from contextlib import contextmanager
 from pathlib import Path
@@ -371,15 +371,37 @@ def ice_config(uid):
 
 rooms={}
 lock=threading.RLock()
-MAX_VIEWERS=4
+MAX_VIEWERS=4 # backwards-compatible default
+MAX_TOTAL_VIEWERS=24
+VIEWER_LIMITS=(2,4,6)
+QUALITY_MODES=("saver","balanced","hd")
+def room_stats(r):
+    now=time.monotonic()
+    return {"viewers":len(r["members"]),"limit":r["limit"],"quality":r["quality"],
+            "connected":sum(m.get("state")=="connected" for m in r["members"].values()),
+            "reconnecting":sum(m.get("state")=="reconnecting" for m in r["members"].values()),
+            "peak":r["peak"],"rejoins":r["rejoins"],
+            "uptime":max(0,int(now-r["started"])), "host_age":max(0,int(now-r["seen"]))}
+
+def total_viewers():
+    return sum(len(r["members"]) for r in rooms.values())
+
+def remove_viewer(r,pid):
+    r["members"].pop(pid,None)
+    r["hostqueue"]=[e for e in r["hostqueue"] if e["peer"]!=pid]
+
+def delta_field(answer,known,name,value):
+    # No network addresses or media stats are persisted. Hash only data in the poll response.
+    revision=hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()).hexdigest()[:32]
+    answer["revisions"][name]=revision
+    if known.get(name)!=revision: answer[name]=value
 def prune_rooms():
     now=time.monotonic()
     for k,r in list(rooms.items()):
         if now-r["seen"]>65: del rooms[k]; continue
         for pid,m in list(r["members"].items()):
             if now-m["seen"]>60:
-                del r["members"][pid]
-                r["hostqueue"]=[x for x in r["hostqueue"] if x["peer"]!=pid]
+                remove_viewer(r,pid)
 
 def close_moderated_rooms(user=None,product=None):
     with lock:
@@ -390,8 +412,7 @@ def close_moderated_rooms(user=None,product=None):
             if user is not None:
                 for peer,member in list(r["members"].items()):
                     if member["uid"]==user:
-                        del r["members"][peer]
-                        r["hostqueue"]=[e for e in r["hostqueue"] if e["peer"]!=peer]
+                        remove_viewer(r,peer)
 
 def live(path, post, d, uid):
     now=time.monotonic()
@@ -400,9 +421,12 @@ def live(path, post, d, uid):
         with db() as c:
             require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0",(uid,)).fetchone(),"Account unavailable",403)
         if path=="list" and not post:
-            return [{"id":k,"title":r["title"],"product":r["product"],"shop":r["shop"],"viewers":len(r["members"])} for k,r in rooms.items()]
+            return [{"id":k,"title":r["title"],"product":r["product"],"shop":r["shop"],**room_stats(r)} for k,r in rooms.items()]
         if path=="start" and post:
             title=clean(d.get("title"),100); product=d.get("product")
+            limit=d.get("limit",MAX_VIEWERS); quality=d.get("quality","balanced")
+            require(type(limit)==int and limit in VIEWER_LIMITS and quality in QUALITY_MODES,"Choose a supported preview capacity and quality")
+            require(limit!=6 or quality=="saver","Six-viewer experiment requires Data saver quality")
             with db() as c:
                 approved_seller(c,uid)
                 require(c.execute("SELECT id FROM products WHERE id=? AND uid=? AND hidden=0 AND paused=0 AND stock>0",(product,uid)).fetchone(),"Choose your own product")
@@ -411,25 +435,50 @@ def live(path, post, d, uid):
                 if r["owner"]==uid: del rooms[k]
             require(len(rooms)<20,"Preview broadcast limit reached")
             k=secrets.token_urlsafe(12)
-            rooms[k]={"owner":uid,"title":title,"product":product,"shop":shop,"seen":now,"members":{},"messages":[],"hostqueue":[],"chat_paused":False,"message_id":0}
-            return {"id":k}
+            rooms[k]={"owner":uid,"title":title,"product":product,"shop":shop,"seen":now,"members":{},"messages":[],"hostqueue":[],"chat_paused":False,"message_id":0,"limit":limit,"quality":quality,"started":now,"peak":0,"rejoins":0}
+            return {"id":k,"limit":limit,"quality":quality}
         require(post,"Method not allowed",405)
         k=d.get("room"); r=rooms.get(k)
         require(r,"Broadcast ended or unavailable",404)
         if path=="join":
             require(r["owner"]!=uid,"Use a different buyer account to watch")
-            require(len(r["members"])<MAX_VIEWERS,"This private test broadcast is full")
+            watch=d.get("watch_key"); attempt=d.get("attempt_key"); seq=d.get("attempt_seq")
+            previous=None
+            if watch is not None or attempt is not None or seq is not None:
+                require(isinstance(watch,str) and isinstance(attempt,str) and re.fullmatch(r"[0-9a-f]{32}",watch) and re.fullmatch(r"[0-9a-f]{32}",attempt) and type(seq)==int and 1<=seq<=1000000,"Invalid viewer connection key")
+                for pid,m in r["members"].items():
+                    if m["uid"]==uid and m.get("watch")==watch:
+                        if m.get("attempt")==attempt and m.get("seq")==seq:
+                            m["seen"]=now
+                            return {"peer":pid,"limit":r["limit"],"quality":r["quality"]}
+                        require(seq>m["seq"],"Stale viewer reconnect request",409)
+                        previous=pid
+                        break
+            if previous is not None:
+                remove_viewer(r,previous)
+                r["rejoins"]+=1
+            else:
+                require(len(r["members"])<r["limit"],"This private test broadcast is full")
+                require(total_viewers()<MAX_TOTAL_VIEWERS,"Global private preview viewer limit reached",429)
             p=secrets.token_urlsafe(16)
-            r["members"][p]={"uid":uid,"seen":now,"queue":[]}
-            return {"peer":p}
+            r["members"][p]={"uid":uid,"seen":now,"queue":[],"watch":watch,"attempt":attempt,"seq":seq,"state":"connecting"}
+            r["peak"]=max(r["peak"],len(r["members"]))
+            return {"peer":p,"limit":r["limit"],"quality":r["quality"]}
         if path=="end":
             require(r["owner"]==uid,"Only the seller can end this broadcast",403)
             del rooms[k]; return {"ok":True}
         if path=="leave":
+            watch=d.get("watch_key")
+            if watch is not None:
+                require(isinstance(watch,str) and re.fullmatch(r"[0-9a-f]{32}",watch),"Invalid viewer connection key")
+                # Cleanup the current connection even if the join response was lost.
+                for pid,m in list(r["members"].items()):
+                    if m["uid"]==uid and m.get("watch")==watch:
+                        remove_viewer(r,pid)
+                return {"ok":True}
             member=r["members"].get(d.get("peer"))
             require(member and member["uid"]==uid,"Not connected",403)
-            del r["members"][d["peer"]]
-            r["hostqueue"]=[e for e in r["hostqueue"] if e["peer"]!=d["peer"]]
+            remove_viewer(r,d["peer"])
             return {"ok":True}
         is_host=d.get("host") is True
         if is_host:
@@ -448,10 +497,18 @@ def live(path, post, d, uid):
                 catalog=[dict(p) for p in c.execute(
                     "SELECT id,name,price,stock FROM products WHERE uid=? AND hidden=0 AND paused=0 AND stock>0 ORDER BY id DESC LIMIT 100",
                     (uid,))] if is_host else []
-            return {"peers":list(r["members"]) if is_host else [],"events":events,
-                    "messages":r["messages"][-50:],"viewers":len(r["members"]),
-                    "product":r["product"],"featuredProduct":featured[0] if featured else None,
-                    "catalog":catalog,"chatPaused":r["chat_paused"]}
+            # Reported connection state is a client indicator, not proof of media playback.
+            if not is_host and d.get("state") in ("connecting","connected","reconnecting"):
+                member["state"]=d["state"]
+            answer={"peers":list(r["members"]) if is_host else [],"events":events,
+                    "product":r["product"],"chatPaused":r["chat_paused"],**room_stats(r)}
+            known=d.get("known")
+            snapshot={"messages":r["messages"][-50:],"featuredProduct":featured[0] if featured else None,"catalog":catalog}
+            if isinstance(known,dict):
+                answer["revisions"]={}
+                for name,value in snapshot.items(): delta_field(answer,known,name,value)
+            else: answer.update(snapshot)
+            return answer
         if path=="pin":
             require(is_host,"Only the seller can feature products",403)
             product=d.get("product")
@@ -1022,9 +1079,9 @@ def owner_overview():
         storage=dict(c.execute("SELECT identifier,created_at FROM storage_meta WHERE id=1").fetchone())
     with lock:
         prune_rooms()
-        active=[{"id":rid,"title":r["title"],"seller":r["owner"],"shop":r["shop"],"product":r["product"],"viewers":len(r["members"])} for rid,r in rooms.items()]
+        active=[{"id":rid,"title":r["title"],"seller":r["owner"],"shop":r["shop"],"product":r["product"],**room_stats(r)} for rid,r in rooms.items()]
     return {"metrics":{**sums,**counts,"seller_share":sums["gross"]-sums["commission"],"live":len(active),
-        "viewers":sum(x["viewers"] for x in active)},"users":users,"applications":applications,"listings":listings,"orders":orders,"broadcasts":active,"audit":audit,"reviews":reviews,"payments":payments,"payouts":payouts,"paymentTotals":payment_totals,"payoutTotals":payout_totals,"cases":cases,"refundTotals":refund_totals,
+        "viewers":sum(x["viewers"] for x in active),"connected_viewers":sum(x["connected"] for x in active),"preview_viewer_limit":MAX_TOTAL_VIEWERS},"users":users,"applications":applications,"listings":listings,"orders":orders,"broadcasts":active,"audit":audit,"reviews":reviews,"payments":payments,"payouts":payouts,"paymentTotals":payment_totals,"payoutTotals":payout_totals,"cases":cases,"refundTotals":refund_totals,
         "relayConfigured":CF_READY or (not CF_REQUESTED and bool(TURN)),"relayProvider":"Cloudflare" if CF_READY else ("Custom TURN" if TURN and not CF_REQUESTED else ""),"relaySettingsError":CF_REQUESTED and not CF_READY,"databaseDirectory":str(DB.parent),"storage":storage,"limit":250}
 
 def csv_cell(value):
@@ -1215,5 +1272,5 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(500,{"error":"Server error. Try again."})
 if __name__=="__main__":
     port=int(os.environ.get("PORT","8000"))
-    print(f"VYRO LIVE 19.0 private test listening on {port}",flush=True)
+    print(f"VYRO LIVE 20.0 private test listening on {port}",flush=True)
     ThreadingHTTPServer(("0.0.0.0",port),Handler).serve_forever()

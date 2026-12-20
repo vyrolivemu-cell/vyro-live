@@ -1,26 +1,91 @@
-VYRO LIVE 19.0 — Demo delivery, order support, refunds and dispute management
+VYRO LIVE 20.0 — Live preview resilience, quality and capacity controls
 20 December 2026 | PRIVATE TEST ONLY | Mauritius, MUR
 
-DEPLOY V19
-1. End active test broadcasts. Back up your existing database privately
-   before deploying the new version. Do not delete the /data disk.
-2. Extract this NEW ZIP into a NEW folder named VYRO19 (not VYRO18).
-   Open README.txt to confirm its first line says VYRO LIVE 19.0.
-   Upload all 11 source files inside to:
+DEPLOY V20
+1. End any active test broadcast. Back up the existing database privately.
+   Keep the /data disk, current VYRO_DB and all existing secret settings.
+2. Extract this NEW ZIP into a NEW folder named VYRO20.
+   Check README.txt says VYRO LIVE 20.0. Upload all 11 extracted files:
    https://github.com/vyrolivemu-cell/vyro-live/upload/main
-   Commit to main: VYRO LIVE 19.0 upgrade.
-3. Wait for the green Live status in Render. Press Ctrl+F5 on the laptop.
-   On your phone, reopen https://vyro-live-2lvj.onrender.com/?v=19
-   Confirm version 19.0.
-4. Keep existing environment variables, owner/preview passwords,
-   Cloudflare credentials, VYRO_DB and the existing /data disk.
-   Never upload passwords, recovery codes, credentials or the database.
-5. Verify database ID and existing orders, seller approvals, stock,
-   reviews and payout history. Additive migration creates support and
-   refund tables and an optional fictional tracking field.
-   After demo refunds are recorded, do NOT downgrade to old code with
-   the same database: older versions do not account for refunds.
-   Recovery requires a matching pre-upgrade backup or a forward fix.
+   Commit to main: VYRO LIVE 20.0 upgrade.
+3. Wait for Render to show green Live. Refresh with Ctrl+F5 on laptop.
+   On phone reopen https://vyro-live-2lvj.onrender.com/?v=20
+   Confirm Version 20.0. No new credentials are required.
+4. Verify database ID and seller/owner accounts, refund #3 and completed
+   demo payout. Phase 20 does not change order/payment/refund schemas.
+   Do not roll back to a version older than V19 on the same database
+   after recording refunds; earlier code does not account for them.
+
+PHASE 20 — LIVE TEST ON LAPTOP AND PHONE
+- On seller laptop, Studio > Go live. Select a title and product. Choose
+  4 / Standard test and Balanced video quality. Start camera & broadcast.
+- On phone sign in to the separate buyer account. Live > Watch live.
+  Tap Unmute sound. Verify picture, audio, chat, switch featured product,
+  and add to cart without leaving the broadcast.
+- Watch the live connection panel: joined viewers / room capacity,
+  reported connected count, peak joined count and rejoin count. Joined
+  is a reserved signaling seat, not proof that video plays. Rejoins
+  count seat replacements while the earlier membership is still active.
+  Host and owner see the requested quality preset. Viewer stats may
+  show frame dimensions, fps, received video kb/s and RTT if supported.
+  Statistics stay in the viewing browser; no raw addresses, candidates
+  or network measurements are stored or displayed in the dashboard.
+- With video playing, tap Reconnect video on the phone. The phone
+  should rejoin the same room without taking an additional seat,
+  negotiating a new connection and keeping the sound preference.
+  Wait for media to resume. Verify the count remains one, and host
+  camera stays on. Tap Unmute if browser autoplay requires a gesture.
+- Optional: briefly interrupt the phone internet with the host still
+  broadcasting, then restore the network. The app retries signaling
+  with bounded backoff and can renegotiate a failed video connection.
+  Wait for media or tap Reconnect video. If the room has expired
+  or the server has restarted, a new broadcast is needed. Mobile OS
+  background throttling can interrupt the preview.
+- Owner dashboard > Broadcasts. Refresh to show current room status,
+  joined/cap, client-reported connected and reconnecting counts,
+  peak, reconnect replacements, quality preset, uptime and host poll
+  delay. Confirm the overall joined viewer count and global cap; the
+  owner may end a room as before. Counts are ephemeral and client-
+  reported, not independent measurement of service or media quality.
+- Test capacity in stages: 2 viewers (small room), then 4 standard
+  viewers with separate signed-in test devices/tabs. Six-viewer mode
+  is EXPERIMENTAL and is restricted to Data saver. Try only after
+  successful smaller tests, with trusted testers. Stop or reduce
+  capacity if upload bandwidth, media quality or stability degrades.
+  Peak and rejoin counters reset on a new room. Global admission
+  is limited to 24 joined viewer seats across all rooms, NOT a
+  proven media capacity or concurrent user guarantee.
+- Data saver requests 360x640 ideal capture, 18 fps and up to 350 kb/s
+  video per connection; Balanced 540x960, 24 fps and 650 kb/s;
+  HD test 720x1280, 30 fps and 1.1 Mb/s. Actual orientation, resolution,
+  frame rate, bitrate and audio overhead vary by browser and network.
+  The camera frame-rate constraint has a fallback; unsupported sender
+  parameter settings are ignored. Quality is selected before starting.
+- Polling is faster during connection negotiation and slower while
+  connected or a host has no viewers. Changed-only product, catalog
+  and chat snapshots reduce repeated payloads. Signal requests have
+  bounded timeouts; transient poll failures do not immediately stop
+  the camera. Control timeout after about 45 seconds: host may need
+  to restart. Server member expiration remains 60 seconds, room 65.
+  Automatic viewer renegotiation is bounded to three attempts per
+  unstable period, with manual reconnect available. A new watch key
+  is scoped to its signed-in account and room, and stale reconnect
+  attempts cannot replace the latest active peer. A lost response
+  can leave a seat until expiry, especially after a reload.
+- Existing Cloudflare TURN request and credentials are unchanged.
+  This is STILL peer-to-peer; the broadcaster sends media individually
+  to each viewer. TURN is connectivity support, not a media CDN/SFU.
+  No external SFU or streaming service has been provisioned or
+  integrated. A future production-scale release needs a media service
+  architecture, independent load testing, cost/quality evaluation and
+  operational monitoring. Do not promise six or 24 working media
+  streams on existing hardware merely because admission tests pass.
+- Local API/migration and Node simulated client tests passed, including
+  V19 persistence, duplicate/stale retry protection, full-room rejoin,
+  six-seat admission, global 24-seat admission, delta snapshots and
+  owner telemetry. Local browser/camera and multi-device media/load
+  tests are not verified; repeat on actual devices and networks.
+- Payments, payouts, deliveries and refunds remain demo only.
 
 PHASE 19 — DEMO ORDER SUPPORT TEST
 - Buyer (phone): Orders > demo order #3 (Bluetooth Speaker, Rs 1,500,
@@ -305,7 +370,8 @@ No separate database backup/restore or real payment provider is provided.
 Do not invite real customers until production security, privacy, data retention,
 backups, payment approval/integration, tax, refunds, deliveries and support have
 been evaluated. Preview uses 5% commission, free registration, no subscriptions.
-Live video remains limited to four viewers in the single-instance WebRTC test.
+Live video is still single-instance peer-to-peer WebRTC, with standard four-viewer
+rooms and an experimental six-viewer mode in V20.
 Cross-network TURN support requires a valid provisioned key and real browser verification.
 
 VALIDATION
@@ -315,4 +381,5 @@ conflicts, sales periods, persistence and existing streaming/checkout regression
 JavaScript syntax, static DOM references, and Node client rendering smoke tests
 passed. Local Chromium was unavailable, so real browser and camera verification
 is still needed on the actual laptop and phone after deploy.
-Live broadcasts remain at four viewers each; payment processing is demo-only.
+V20 standard broadcasts allow four viewers; the optional six-viewer mode is
+experimental. Payment processing is demo-only.

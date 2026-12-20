@@ -24,12 +24,16 @@ function node(tag,cls,text){const e=document.createElement(tag);if(cls)e.classNa
 function button(text,cls,click){const b=node("button",cls,text);b.type="button";b.onclick=click;return b}
 function status(id,text,error=false){const e=$(id);e.textContent=text;e.classList.toggle("error",error);e.hidden=!text}
 function notice(text,error=false){status("globalStatus",text,error)}
-async function api(path,data){
+async function api(path,data,{timeout=0}={}){
+ const controller=timeout&&typeof AbortController!=="undefined"?new AbortController():null;
+ const timer=controller?setTimeout(()=>controller.abort(),timeout):null;
+ try{
  let r;
- try{r=await fetch("/api/"+path,{method:data===undefined?"GET":"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","X-Vyro-Token":token},body:data===undefined?undefined:JSON.stringify(data)})}
+ try{r=await fetch("/api/"+path,{method:data===undefined?"GET":"POST",credentials:"same-origin",headers:{"Content-Type":"application/json","X-Vyro-Token":token},body:data===undefined?undefined:JSON.stringify(data),...(controller?{signal:controller.signal}:{})})}
  catch{throw Error("Connection unavailable. Check your internet and try again.")}
- let result;try{result=await r.json()}catch{throw Error(r.status===401?"Private preview access expired. Reload and enter your preview credentials.":"Unexpected server response. Please try again.")}
+ let result;try{result=await r.json()}catch{const e=Error(r.status===401?"Private preview access expired. Reload and enter your preview credentials.":"Unexpected server response. Please try again.");if(!r.ok)e.status=r.status;throw e}
  if(!r.ok){const e=Error(result.error||"Request failed");e.status=r.status;throw e}return result
+ }finally{if(timer!==null)clearTimeout(timer)}
 }
 async function task(key,fn,id="globalStatus",message="Done."){
  if(pending.has(key))return false;
