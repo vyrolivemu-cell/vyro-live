@@ -3,6 +3,7 @@ const $=id=>document.getElementById(id);
 const currency=new Intl.NumberFormat("en-MU",{minimumFractionDigits:2,maximumFractionDigits:2});
 const money=n=>"Rs "+currency.format(Number(n)/100);
 let paymentHistory=[],walletState=null,pendingPayout=null,caseOrder=null;
+let accountUpdates={items:[],unread:0},installPrompt=null;
 let sellerStats=null,stockProduct=null,reviewOrder=null,notificationState={items:[],unread:0},notificationRequest=null,detailVersion=0;
 let editedProduct=null,orderFilter="all",editPhoto="",editPhotoBusy=false,editPhotoVersion=0;
 const categories=["Electronics","Fashion","Beauty","Home & Living","Sports & Outdoors","Food & Grocery","Kids & Baby","Other"];
@@ -11,7 +12,7 @@ let cart=[],pendingCheckout=null,cartLoaded=false;
 let token="",me=null,products=[],myProducts=[],orders=[],filter="all",page="discover",photo="",photoBusy=false,photoVersion=0,pending=new Set();
 try{token=sessionStorage.getItem("vyro10-session")||""}catch{}
 function setToken(t){
- if(token!==t){caseOrder=null;if($("caseDialog").open)$("caseDialog").close();$("caseNote").value="";paymentHistory=[];walletState=null;pendingPayout=null;status("payoutStatus","");try{sessionStorage.removeItem("vyro18-payout")}catch{};clearRecovery();activeShop=null;shopState=null;shopDirectory=[];categoryProducts=null;cart=[];pendingCheckout=null;cartLoaded=false;sellerStats=null;notificationState={items:[],unread:0};stockProduct=null;reviewOrder=null;try{sessionStorage.removeItem("vyro12-cart")}catch{}}
+ if(token!==t){caseOrder=null;if($("caseDialog").open)$("caseDialog").close();$("caseNote").value="";paymentHistory=[];walletState=null;pendingPayout=null;status("payoutStatus","");try{sessionStorage.removeItem("vyro18-payout")}catch{};clearRecovery();clearSecurity();accountUpdates={items:[],unread:0};activeShop=null;shopState=null;shopDirectory=[];categoryProducts=null;cart=[];pendingCheckout=null;cartLoaded=false;sellerStats=null;notificationState={items:[],unread:0};stockProduct=null;reviewOrder=null;try{sessionStorage.removeItem("vyro12-cart")}catch{}}
  token=t;try{if(t)sessionStorage.setItem("vyro10-session",t);else sessionStorage.removeItem("vyro10-session")}catch{}
 }
 function restoreCart(){
@@ -44,11 +45,11 @@ async function task(key,fn,id="globalStatus",message="Done."){
 }
 function requireAccount(){if(!me){navigate("account");throw Error("Sign in first.")}}
 function navigate(destination){
- if(page==="account"&&destination!=="account")clearRecovery();
+ if(page==="account"&&destination!=="account"){clearRecovery();clearSecurity()}
  page=destination;
  for(const section of document.querySelectorAll(".view"))section.hidden=section.id!==destination;
  for(const b of document.querySelectorAll("[data-nav]")){if(b.dataset.nav===destination)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current")}
- $("desktopTitle").textContent={discover:"Explore",live:"Live",studio:"Studio",orders:"Orders",account:"Account",cart:"Cart",notifications:"Order updates",shops:"Shops",storefront:"Shop",payments:"Payment history",wallet:"Demo earnings & payouts"}[destination];
+ $("desktopTitle").textContent={discover:"Explore",live:"Live",studio:"Studio",orders:"Orders",account:"Account",cart:"Cart",notifications:"Updates",shops:"Shops",storefront:"Shop",payments:"Payment history",wallet:"Demo earnings & payouts"}[destination];
  if(destination==="cart"){renderCart();if(me&&!pendingCheckout)loadProducts().catch(e=>notice(e.message,true))}
  if(destination==="live")listLive().catch(e=>notice(e.message,true));
  if(destination==="orders"&&me)loadOrders().catch(e=>notice(e.message,true));
@@ -56,6 +57,7 @@ function navigate(destination){
  if(destination==="shops")loadShops().catch(e=>notice(e.message,true));
  if(destination==="payments")loadPayments().catch(e=>notice(e.message,true));
  if(destination==="wallet")loadWallet().catch(e=>notice(e.message,true));
+ if(destination==="account"&&me)loadSessions().catch(e=>status("securityStatus",e.message,true));
  if(destination==="notifications")loadNotifications().catch(e=>notice(e.message,true));
  window.scrollTo({top:0,behavior:"instant"})
 }
@@ -417,6 +419,7 @@ function accountView(){
  $("accountLabel").textContent=me?(me.display_name||me.shop):"Sign in";
  $("avatar").textContent=me?(me.display_name||me.shop).slice(0,1).toUpperCase():"V";
  $("accountForm").hidden=!!me;$("logout").hidden=!me;$("displayNameForm").hidden=!me;
+ $("securityPanel").hidden=!me;
  $("updatesLink").hidden=!me;renderNotifications();renderSellerDashboard();renderPayments();renderWallet();
  $("studioGate").hidden=!!me;renderSellerAccess();recoveryState();$("cartGate").hidden=!!me;$("cartContent").hidden=!me;
  if(me){restoreCart();$("shopName").value=me.shop;$("shopBio").value=me.bio;$("displayName").value=me.display_name||""}
@@ -502,10 +505,21 @@ async function saveReview(){
 }
 function updateOrderFilters(){for(const b of document.querySelectorAll("[data-order-filter]"))b.classList.toggle("active",b.dataset.orderFilter===orderFilter)}
 function renderNotifications(){
- $("updatesCount").textContent=notificationState.unread>99?"99+":String(notificationState.unread);
- $("updatesLink").setAttribute("aria-label","Order updates, "+notificationState.unread+" unread");
- $("unreadLabel").textContent=notificationState.unread+" unread · latest 50 updates";
- $("readAllUpdates").disabled=!notificationState.unread;
+ const unread=notificationState.unread+accountUpdates.unread;
+ $("updatesCount").textContent=unread>99?"99+":String(unread);
+ $("updatesLink").setAttribute("aria-label","Updates, "+unread+" unread");
+ $("unreadLabel").textContent=unread+" unread · latest 50 in each section";
+ $("readAllUpdates").disabled=!unread;
+ const accountTarget=$("accountUpdateList");accountTarget.replaceChildren();
+ if(!me)accountTarget.append(empty("Sign in to view account updates."));
+ else if(!accountUpdates.items.length)accountTarget.append(empty("No account updates yet."));
+ else for(const n of accountUpdates.items){
+  const row=node("article","update-item"+(!n.read_at?" unread":"")),info=node("div");
+  info.append(node("strong","",({security:"Security",seller:"Seller access",payout:"Demo payout"})[n.kind]||"Account update"),node("p","",n.message),node("p","muted",orderDate(n.created_at)));
+  const actions=node("div","update-actions");
+  if(!n.read_at)actions.append(button("Mark read","text-button",()=>task("read-account"+n.id,async()=>{await api("account-updates/read",{id:n.id});await loadNotifications()},"globalStatus","Update marked as read.")));
+  row.append(info,actions);accountTarget.append(row)
+ }
  const target=$("notificationList");target.replaceChildren();
  if(!me){target.append(empty("Sign in to see order updates."));return}
  if(!notificationState.items.length){target.append(empty("No order updates yet."));return}
@@ -527,11 +541,68 @@ async function loadNotifications(){
  const session=token;
  if(notificationRequest)await notificationRequest.catch(()=>{});
  if(!me||session!==token)return;
- const request=api("notifications");notificationRequest=request;
- try{const result=await request;if(session===token&&notificationRequest===request&&JSON.stringify(result)!==JSON.stringify(notificationState)){notificationState=result;renderNotifications()}}
+ const request=Promise.all([api("notifications"),api("account-updates")]);notificationRequest=request;
+ try{const [result,account]=await request;if(session===token&&notificationRequest===request&&(JSON.stringify(result)!==JSON.stringify(notificationState)||JSON.stringify(account)!==JSON.stringify(accountUpdates))){notificationState=result;accountUpdates=account;renderNotifications()}}
+ catch(e){if(session===token&&e.status===401&&e.message==="Sign in first"){await resetLocalAccount("Session ended. Please sign in again.");return}throw e}
  finally{if(notificationRequest===request)notificationRequest=null}
 }
+function clearSecurity(){
+ for(const id of ["revokePassword","changeCurrentPassword","changeNewPassword","changeConfirmPassword"])$(id).value="";
+ $("sessionList").replaceChildren();$("sessionCount").textContent="Active sessions";status("securityStatus","");
+}
+function renderSessions(result){
+ const target=$("sessionList");target.replaceChildren();
+ $("sessionCount").textContent=result.count+" active session"+(result.count===1?"":"s");
+ for(const item of result.items){
+  const row=node("div","session-item");
+  row.append(node("strong","",item.device+(item.current?" · This session":"")),
+   node("p","muted","Signed in: "+orderDate(item.created_at)),
+   node("p","muted","Expires: "+orderDate(item.expires)));
+  target.append(row);
+ }
+ if(result.count>result.items.length)target.append(node("p","muted","Showing latest 100 sessions."));
+}
+async function loadSessions(){
+ if(!me)return;const session=token;
+ const result=await api("security/sessions");
+ if(session===token&&page==="account")renderSessions(result);
+}
+async function resetLocalAccount(message){
+ const email=me?.email||"";
+ for(const id of ["stockDialog","editDialog","caseDialog","reviewDialog","detailDialog"])if($(id).open)$(id).close();
+ setToken("");me=null;myProducts=[];orders=[];filter="all";
+ await stopLive();
+ updateFilters();accountView();totals();$("orderList").replaceChildren(empty("Sign in to view your transactions."));
+ $("email").value=email;navigate("account");notice(message);
+ loadProducts().catch(()=>{});
+}
+function setupInstall(){
+ if(typeof navigator==="undefined")return;
+ if("serviceWorker" in navigator)navigator.serviceWorker.register("/sw.js").catch(()=>{});
+ window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();installPrompt=e;$("installApp").hidden=false});
+ window.addEventListener("appinstalled",()=>{installPrompt=null;$("installApp").hidden=true;status("installStatus","VYRO LIVE installed.")});
+ $("installApp").onclick=async()=>{
+  const prompt=installPrompt;if(!prompt)return;
+  installPrompt=null;$("installApp").hidden=true;
+  try{await prompt.prompt();const result=await prompt.userChoice;status("installStatus",result.outcome==="accepted"?"Installation accepted by your browser.":"You can install later from the browser menu.")}
+  catch{status("installStatus","Use your browser menu to install, if available.")}
+ };
+}
 function bind(){
+ $("refreshSessions").onclick=()=>task("sessions",loadSessions,"securityStatus","Sessions refreshed.");
+ $("revokeSessionsForm").onsubmit=e=>{e.preventDefault();if(!confirm("Sign out every other session? Active live activity on this account will end."))return;task("security-action",async()=>{
+  requireAccount();const session=token,password=$("revokePassword").value;$("revokePassword").value="";
+  
+  const result=await api("security/revoke-others",{password});if(session!==token)return;
+  if(result.revoked)await stopLive();await Promise.all([loadSessions(),loadNotifications()]);
+ },"securityStatus","Session check complete.")};
+ $("changePasswordForm").onsubmit=e=>{e.preventDefault();if(!confirm("Change your password and sign out all sessions? Your recovery code will be invalidated."))return;task("security-action",async()=>{
+  requireAccount();const session=token,password=$("changeCurrentPassword").value,new_password=$("changeNewPassword").value;
+  if(new_password!==$("changeConfirmPassword").value)throw Error("New passwords do not match.");
+  
+  $("changeCurrentPassword").value="";$("changeNewPassword").value="";$("changeConfirmPassword").value="";
+  await api("security/password",{password,new_password});if(session===token)await resetLocalAccount("Password changed. Sign in with your new password and create a new recovery code.");
+ },"securityStatus","Password changed. Sign in again.")};
  $("caseKind").onchange=updateCaseReasons;$("caseClose").onclick=()=>{$("caseDialog").close();caseOrder=null;$("caseNote").value=""};
  $("caseForm").onsubmit=e=>{e.preventDefault();submitCase()};
  $("paymentFilter").onchange=renderPayments;
@@ -548,10 +619,12 @@ function bind(){
  $("stockForm").onsubmit=e=>{e.preventDefault();saveStock()};
  $("cancelReview").onclick=()=>$("reviewDialog").close();
  $("reviewForm").onsubmit=e=>{e.preventDefault();saveReview()};
- $("refreshUpdates").onclick=()=>task("updates-refresh",loadNotifications,"globalStatus","Order updates refreshed.");
+ $("refreshUpdates").onclick=()=>task("updates-refresh",loadNotifications,"globalStatus","Updates refreshed.");
  $("readAllUpdates").onclick=()=>task("updates-read-all",async()=>{
- const through=notificationState.items[0]?.id;if(through){await api("notifications/read",{through});await loadNotifications()}
- },"globalStatus","Order updates marked as read.");
+ const through=notificationState.items[0]?.id,accountThrough=accountUpdates.items[0]?.id;
+ const requests=[];if(through)requests.push(api("notifications/read",{through}));if(accountThrough)requests.push(api("account-updates/read",{through:accountThrough}));
+ try{await Promise.all(requests)}finally{await loadNotifications()}
+ },"globalStatus","Updates marked as read.");
  window.setInterval(()=>{if(me&&!document.hidden)loadNotifications().catch(()=>{})},15000);
  document.addEventListener("visibilitychange",()=>{if(me&&!document.hidden)loadNotifications().catch(()=>{})});
 
@@ -597,7 +670,7 @@ function bind(){
  $("playVideo").onclick=()=>tryPlay();
 }
 document.addEventListener("DOMContentLoaded",async()=>{
- bind();accountView();await loadOrders();try{if(token){try{await loadAccount()}catch(e){if(e.status!==401)throw e;setToken("");me=null;accountView();await loadProducts()}}else await loadProducts();
+ bind();setupInstall();accountView();await loadOrders();try{if(token){try{await loadAccount()}catch(e){if(e.status!==401)throw e;setToken("");me=null;accountView();await loadProducts()}}else await loadProducts();
  const url=new URL(location.href);const shop=url.searchParams.get("shop");if(shop&&/^\d+$/.test(shop))await openShop(Number(shop));
  const id=url.searchParams.get("product");if(id&&products.some(p=>String(p.id)===id)){const el=$("product-"+id);el?.scrollIntoView({block:"center"});el?.focus()}
  }catch(e){notice(e.message,true)}

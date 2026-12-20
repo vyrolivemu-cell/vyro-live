@@ -65,3 +65,11 @@
 .live-health{border:1px solid var(--line);border-radius:12px;background:var(--bg);padding:12px;display:grid;gap:5px;min-width:0}
 .live-health strong{font-size:14px}.live-health p{margin:0;overflow-wrap:anywhere;font-size:12px}.live-controls{flex-wrap:wrap}
 @media(max-width:600px){.video-title{gap:3px;font-size:11px}.live-health{padding:10px}}
+
+/* V21 account security and installation */
+.session-list {display:grid;gap:8px;margin:12px 0 20px}
+.session-item {border:1px solid var(--line);border-radius:12px;padding:12px;background:var(--bg)}
+.session-item p {margin:4px 0;font-size:13px;overflow-wrap:anywhere}
+#securityPanel form {border-top:1px solid var(--line);padding-top:18px;margin-top:18px}
+#securityPanel .section-head {flex-wrap:wrap}
+#accountUpdateList {margin-bottom:22px}

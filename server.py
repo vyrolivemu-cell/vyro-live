@@ -1,4 +1,4 @@
-"""VYRO LIVE 20.0 — password-protected single-instance test service."""
+"""VYRO LIVE 21.0 — password-protected single-instance test service."""
 import csv, io, base64, hashlib, hmac, json, os, secrets, sqlite3, threading, time
 from contextlib import contextmanager
 from pathlib import Path
@@ -41,6 +41,23 @@ def db():
         raise
     finally:
         c.close()
+
+def session_digest(token):
+    return "s1:" + hashlib.sha256(token.encode()).hexdigest() if token else ""
+
+def browser_label(ua):
+    # Broad hints only; never store full user agents, addresses or fingerprints.
+    if "Android" in ua: platform="Android"
+    elif "iPhone" in ua or "iPad" in ua: platform="iOS"
+    elif "Windows" in ua: platform="Windows"
+    elif "Macintosh" in ua: platform="macOS"
+    elif "Linux" in ua: platform="Linux"
+    else: platform="Browser"
+    return platform
+
+def account_update(c, uid, kind, message, now):
+    c.execute("INSERT INTO account_updates(uid,kind,message,created_at) VALUES(?,?,?,?)",
+              (uid,kind,message,now))
 
 with db() as c:
     c.executescript("""
@@ -170,6 +187,19 @@ with db() as c:
     c.execute("CREATE INDEX IF NOT EXISTS refund_payment ON demo_refunds(payment_ref)")
     c.execute("CREATE INDEX IF NOT EXISTS case_state ON order_cases(state)")
     c.execute("DELETE FROM sessions WHERE expires<=?", (int(time.time()),))
+    # V21 migration: hash legacy high-entropy bearer tokens, retaining existing sessions.
+    # Legacy browsers continue using their original raw token, never its stored digest.
+    for column,definition in (("created_at","INTEGER"),("device","TEXT NOT NULL DEFAULT 'Existing browser'")):
+        if column not in [r["name"] for r in c.execute("PRAGMA table_info(sessions)")]:
+            c.execute(f"ALTER TABLE sessions ADD COLUMN {column} {definition}")
+    for r in c.execute("SELECT token FROM sessions").fetchall():
+        if not re.fullmatch(r"s1:[0-9a-f]{64}",r["token"]):
+            c.execute("UPDATE sessions SET token=? WHERE token=?",(session_digest(r["token"]),r["token"]))
+    c.execute("CREATE INDEX IF NOT EXISTS session_user ON sessions(uid,expires)")
+    c.execute("""CREATE TABLE IF NOT EXISTS account_updates(
+        id INTEGER PRIMARY KEY,uid INTEGER NOT NULL REFERENCES users(id),
+        kind TEXT NOT NULL,message TEXT NOT NULL,created_at INTEGER NOT NULL,read_at INTEGER)""")
+    c.execute("CREATE INDEX IF NOT EXISTS account_updates_user ON account_updates(uid,id)")
 
 class Problem(Exception):
     def __init__(self, message, status=400):
@@ -619,7 +649,8 @@ def demo_wallet(c, uid):
             "available":sales["delivered"]-payout["reserved"]-payout["completed"],
             "history":[dict(r) for r in c.execute("SELECT ref,amount,status,created_at,decided_at FROM demo_payouts WHERE seller=? ORDER BY created_at DESC,rowid DESC LIMIT 100",(uid,))]}
 
-def route(path, post, d, session):
+def route(path, post, d, session, device="Browser"):
+    session=session_digest(session)
     with db() as c:
         now=int(time.time())
         u=c.execute("SELECT s.uid FROM sessions s JOIN users u ON u.id=s.uid WHERE s.token=? AND s.expires>? AND u.suspended=0",(session,now)).fetchone()
@@ -639,7 +670,8 @@ def route(path, post, d, session):
             require(not user["suspended"],"This account is suspended. Contact the platform owner.",403)
             token=secrets.token_urlsafe(32)
             c.execute("DELETE FROM sessions WHERE expires<=?",(now,))
-            c.execute("INSERT INTO sessions(token,uid,expires) VALUES(?,?,?)",(token,user["id"],now+86400))
+            c.execute("INSERT INTO sessions(token,uid,expires,created_at,device) VALUES(?,?,?,?,?)",(session_digest(token),user["id"],now+86400,now,device))
+            account_update(c,user["id"],"security","New account sign-in on "+device+".",now)
             return {"token":token}
         if path=="/api/recovery/reset" and post:
             email=clean(d.get("email"),254).lower()
@@ -654,6 +686,7 @@ def route(path, post, d, session):
             salt=secrets.token_hex(16)
             c.execute("UPDATE users SET password=?,salt=?,recovery_hash=NULL WHERE id=?",(digest(password,salt),salt,user["id"]))
             c.execute("DELETE FROM sessions WHERE uid=?",(user["id"],))
+            account_update(c,user["id"],"security","Password reset with recovery code. Previous sessions signed out.",now)
             c.commit()
             close_moderated_rooms(user=user["id"])
             return {"ok":True}
@@ -678,6 +711,52 @@ def route(path, post, d, session):
         require(uid,"Sign in first",401)
         if path=="/api/logout" and post:
             c.execute("DELETE FROM sessions WHERE token=?",(session,)); return {"ok":True}
+        if path=="/api/security/sessions" and not post:
+            items=[dict(r) for r in c.execute("""SELECT device,created_at,expires,token=? AS current
+                FROM sessions WHERE uid=? AND expires>? ORDER BY current DESC,expires DESC LIMIT 100""",(session,uid,now))]
+            count=c.execute("SELECT COUNT(*) FROM sessions WHERE uid=? AND expires>?",(uid,now)).fetchone()[0]
+            return {"items":items,"count":count}
+        if path in ("/api/security/password","/api/security/revoke-others") and post:
+            password=d.get("password")
+            require(isinstance(password,str) and 10<=len(password)<=256,"Enter your current password")
+            change=path.endswith("/password")
+            new=d.get("new_password")
+            if change:
+                require(isinstance(new,str) and 12<=len(new)<=256 and new!=password,
+                        "Use a different new password of 12–256 characters")
+            limit_auth("security-change",str(uid))
+            c.execute("BEGIN IMMEDIATE")
+            user=c.execute("""SELECT u.password,u.salt FROM users u JOIN sessions s ON s.uid=u.id
+                WHERE u.id=? AND u.suspended=0 AND s.token=? AND s.expires>?""",(uid,session,int(time.time()))).fetchone()
+            require(user and hmac.compare_digest(user["password"],digest(password,user["salt"])),"Incorrect current password",401)
+            if change:
+                salt=secrets.token_hex(16)
+                c.execute("UPDATE users SET password=?,salt=?,recovery_hash=NULL WHERE id=?",(digest(new,salt),salt,uid))
+                c.execute("DELETE FROM sessions WHERE uid=?",(uid,))
+                account_update(c,uid,"security","Password changed. All sessions and the old recovery code revoked.",now)
+            else:
+                count=c.execute("DELETE FROM sessions WHERE uid=? AND token<>? AND expires>?",(uid,session,now)).rowcount
+                if count:
+                    account_update(c,uid,"security","Other account sessions signed out.",now)
+                else:
+                    return {"ok":True,"revoked":0}
+            c.commit()
+            # Signaling is account-scoped: end all account live activity when revoking sessions.
+            close_moderated_rooms(user=uid)
+            return {"ok":True} if change else {"ok":True,"revoked":count}
+        if path=="/api/account-updates" and not post:
+            rows=[dict(r) for r in c.execute("SELECT id,kind,message,created_at,read_at FROM account_updates WHERE uid=? ORDER BY id DESC LIMIT 50",(uid,))]
+            unread=c.execute("SELECT COUNT(*) FROM account_updates WHERE uid=? AND read_at IS NULL",(uid,)).fetchone()[0]
+            return {"items":rows,"unread":unread}
+        if path=="/api/account-updates/read" and post:
+            n=d.get("id"); through=d.get("through")
+            require((type(n)==int and n>0 and through is None) or (n is None and type(through)==int and through>0),"Invalid update")
+            if n is not None:
+                require(c.execute("SELECT id FROM account_updates WHERE id=? AND uid=?",(n,uid)).fetchone(),"Update unavailable",404)
+                c.execute("UPDATE account_updates SET read_at=COALESCE(read_at,?) WHERE id=? AND uid=?",(now,n,uid))
+            else:
+                c.execute("UPDATE account_updates SET read_at=COALESCE(read_at,?) WHERE uid=? AND id<=?",(now,uid,through))
+            return {"ok":True}
         if path=="/api/me" and not post:
             user=c.execute("SELECT email,seller_status,seller_reviewed,recovery_hash IS NOT NULL AS recovery_ready FROM users WHERE id=?",(uid,)).fetchone()
             profile=c.execute("SELECT shop,bio,display_name FROM profiles WHERE uid=?",(uid,)).fetchone()
@@ -690,6 +769,7 @@ def route(path, post, d, session):
             require(current and current["seller_status"] in ("none","rejected"),"An application is already pending or selling access is restricted",409)
             c.execute("INSERT INTO profiles(uid,shop,bio) VALUES(?,?,?) ON CONFLICT(uid) DO UPDATE SET shop=excluded.shop,bio=excluded.bio",(uid,shop,bio))
             c.execute("UPDATE users SET seller_status='pending',seller_reviewed=0,seller_requested_at=?,seller_decided_at=NULL WHERE id=?",(now,uid))
+            account_update(c,uid,"seller","Seller application submitted. Awaiting owner decision.",now)
             return {"ok":True}
         if path=="/api/recovery/create" and post:
             password=d.get("password")
@@ -700,6 +780,7 @@ def route(path, post, d, session):
             require(user and hmac.compare_digest(user["password"],digest(password,user["salt"])),"Incorrect current password",401)
             code=secrets.token_urlsafe(24)
             c.execute("UPDATE users SET recovery_hash=? WHERE id=?",(hashlib.sha256(code.encode()).hexdigest(),uid))
+            account_update(c,uid,"security","A new recovery code was generated. The previous code is no longer valid.",now)
             return {"code":code}
         if path=="/api/profile" and post:
             c.execute("BEGIN IMMEDIATE")
@@ -740,6 +821,7 @@ def route(path, post, d, session):
             require(amount<=wallet["available"],"Amount exceeds available delivered demo earnings",409)
             ref=demo_ref("P-D-")
             c.execute("INSERT INTO demo_payouts(ref,seller,request_key,amount,status,created_at) VALUES(?,?,?,?,'requested',?)",(ref,uid,key,amount,now))
+            account_update(c,uid,"payout","Demo payout requested. Awaiting owner decision.",now)
             return {"ref":ref,"amount":amount,"status":"requested"}
         if path=="/api/notifications" and not post:
             rows=[dict(r) for r in c.execute("""SELECT n.id,n.order_id,n.event,n.created_at,n.read_at,o.product
@@ -1156,6 +1238,7 @@ def owner_route(path,post,d,token):
                 require(not case_payout_hold(c,row["seller"]),"Resolve open delivered-order cases before completing this payout; reject to release the reservation",409)
                 require(demo_wallet(c,row["seller"])["available"]>=0,"Demo earnings balance is inconsistent",409)
             c.execute("UPDATE demo_payouts SET status=?,decided_at=? WHERE ref=?",("simulated_completed" if action=="complete" else "rejected",int(time.time()),ref))
+            account_update(c,row["seller"],"payout","Demo payout "+("completed (simulation only)." if action=="complete" else "rejected. Reserved demo balance released."),int(time.time()))
             owner_audit(c,"Demo payout "+action,ref)
         return {"ok":True}
     if path=="payment-export" and not post:
@@ -1193,6 +1276,8 @@ def owner_route(path,post,d,token):
             else:
                 require(state=="approved" and not row["suspended"],"Only active approved sellers can receive a demo review marker",409)
                 c.execute("UPDATE users SET seller_reviewed=? WHERE id=?",(int(action=="review"),uid))
+            if action in transitions:
+                account_update(c,uid,"seller",{"approve":"Seller application approved.","reject":"Seller application rejected.","revoke":"Selling access revoked.","restore":"Selling access restored."}[action],int(time.time()))
             owner_audit(c,"Seller "+action,uid)
         if action=="revoke": close_moderated_rooms(user=uid)
         return {"ok":True}
@@ -1224,6 +1309,9 @@ def owner_route(path,post,d,token):
     raise Problem("Not found",404)
 
 ASSETS={"/owner":("owner.html","text/html; charset=utf-8"),"/owner.js":("owner.js","application/javascript; charset=utf-8"),"/owner.css":("owner.css","text/css; charset=utf-8"),"/":("index.html","text/html; charset=utf-8"),"/app.js":("app.js","application/javascript; charset=utf-8"),"/live.js":("live.js","application/javascript; charset=utf-8"),"/styles.css":("styles.css","text/css; charset=utf-8"),"/previous-demo.html":("previous-demo.html","text/html; charset=utf-8")}
+ASSETS.update({"/manifest.webmanifest":("manifest.webmanifest","application/manifest+json"),
+               "/sw.js":("sw.js","application/javascript; charset=utf-8"),
+               "/icon-192.png":("icon-192.png","image/png"),"/icon-512.png":("icon-512.png","image/png")})
 class Handler(BaseHTTPRequestHandler):
     def send(self, status, data, mime="application/json; charset=utf-8", challenge=False):
         if not isinstance(data,bytes): data=json.dumps(data).encode()
@@ -1233,6 +1321,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options","nosniff")
         self.send_header("Referrer-Policy","no-referrer")
         self.send_header("X-Frame-Options","DENY")
+        self.send_header("Permissions-Policy","camera=(self), microphone=(self), geolocation=(), payment=()")
+        self.send_header("Cross-Origin-Resource-Policy","same-origin")
         if challenge: self.send_header("WWW-Authenticate",'Basic realm="VYRO private preview"')
         self.end_headers()
         if self.command=="HEAD": return
@@ -1254,6 +1344,7 @@ class Handler(BaseHTTPRequestHandler):
             if not post and path=="/favicon.ico": return self.send(204,b"","image/x-icon")
             d={}
             if post:
+                require(self.headers.get("Sec-Fetch-Site","")!="cross-site","Cross-site requests are not allowed",403)
                 n=int(self.headers.get("Content-Length","0"))
                 require(0<n<=330000,"Invalid request size",413)
                 require(self.headers.get("Content-Type","").split(";")[0]=="application/json","JSON required",415)
@@ -1261,7 +1352,7 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith("/api/owner/"):
                 result=owner_route(path[11:],post,d,self.headers.get("X-Vyro-Owner-Token",""))
             else:
-                result=route(path,post,d,self.headers.get("X-Vyro-Token",""))
+                result=route(path,post,d,self.headers.get("X-Vyro-Token",""),browser_label(self.headers.get("User-Agent","")))
             if isinstance(result,tuple): return self.send(200,result[1],result[0])
             return self.send(200,result)
         except Problem as e: return self.send(e.status,{"error":e.message})
@@ -1272,5 +1363,5 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(500,{"error":"Server error. Try again."})
 if __name__=="__main__":
     port=int(os.environ.get("PORT","8000"))
-    print(f"VYRO LIVE 20.0 private test listening on {port}",flush=True)
+    print(f"VYRO LIVE 21.0 private test listening on {port}",flush=True)
     ThreadingHTTPServer(("0.0.0.0",port),Handler).serve_forever()

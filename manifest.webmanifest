@@ -1,0 +1,15 @@
+{
+  "id": "/",
+  "name": "VYRO LIVE",
+  "short_name": "VYRO LIVE",
+  "description": "Private preview of VYRO LIVE shopping in Mauritius",
+  "start_url": "/?app=1",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#11111b",
+  "theme_color": "#11111b",
+  "icons": [
+    {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+    {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}
+  ]
+}

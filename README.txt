@@ -1,20 +1,67 @@
-VYRO LIVE 20.0 — Live preview resilience, quality and capacity controls
+VYRO LIVE 21.0 — Account security, notifications and mobile web app preparation
 20 December 2026 | PRIVATE TEST ONLY | Mauritius, MUR
 
-DEPLOY V20
+DEPLOY V21
 1. End any active test broadcast. Back up the existing database privately.
-   Keep the /data disk, current VYRO_DB and all existing secret settings.
-2. Extract this NEW ZIP into a NEW folder named VYRO20.
-   Check README.txt says VYRO LIVE 20.0. Upload all 11 extracted files:
+   Keep the /data disk, existing VYRO_DB and all Render secret settings.
+2. Extract this NEW ZIP into a NEW folder named VYRO21.
+   Check README.txt says VYRO LIVE 21.0. Upload ALL 15 extracted files:
    https://github.com/vyrolivemu-cell/vyro-live/upload/main
-   Commit to main: VYRO LIVE 20.0 upgrade.
+   Commit to main: VYRO LIVE 21.0 upgrade.
+   The Dockerfile must be replaced together with the new manifest,
+   service worker and both icons.
 3. Wait for Render to show green Live. Refresh with Ctrl+F5 on laptop.
-   On phone reopen https://vyro-live-2lvj.onrender.com/?v=20
-   Confirm Version 20.0. No new credentials are required.
-4. Verify database ID and seller/owner accounts, refund #3 and completed
-   demo payout. Phase 20 does not change order/payment/refund schemas.
-   Do not roll back to a version older than V19 on the same database
-   after recording refunds; earlier code does not account for them.
+   On phone reopen https://vyro-live-2lvj.onrender.com/?v=21
+   Confirm Version 21.0. No new environment variables are required.
+4. Confirm database ID, seller accounts, refund #3, completed demo payout
+   and prior reviews. The migration hashes existing active session tokens
+   in place. Active browsers retain their raw token until expiry/revocation.
+   Do NOT roll back to old code against the migrated database: old code
+   cannot authenticate the hashed records; before any rollback, consult
+   the backup and preserve subsequent accounting data.
+
+PHASE 21 — ACCOUNT SECURITY, UPDATES AND INSTALLABLE WEB APP
+- Account > Account security shows current and other active sessions,
+  approximate browser platform, sign-in date (not known for old sessions)
+  and expiry. Session tokens are stored as SHA-256 digests, not raw bearer
+  credentials. Existing sessions still expire after 24 hours. Old database
+  backups may contain raw tokens. Protect backups and browser access.
+- Sign out other sessions requires current account password and leaves
+  this browser signed in. Revoked sessions cannot make new authenticated
+  requests. The UI checks for ended sessions during updates polling.
+  Because live signaling is account-scoped, revoking other sessions ends
+  ALL ongoing broadcasting/viewing for that account. Requests already
+  in flight may finish. Use a separate fictional test account first.
+- Change password requires the current password plus a different new
+  password of 12–256 characters. This revokes every session and the old
+  recovery code. Sign in again and save a fresh recovery code privately.
+  Finish pending checkout or payout first. Never share passwords/codes.
+  Existing account passwords and registration rules remain compatible.
+- Updates combines original order alerts with new security alerts,
+  seller application/approval decisions and demo payout activity.
+  Read individual updates or mark both sections read; each shows the
+  latest 50. No pre-upgrade account alerts are backfilled. Notifications
+  are in-app only; no email, SMS or device push.
+- Mobile: open the HTTPS site in the normal phone browser (not an embedded
+  chat browser). Go to Account > VYRO on your phone, or browser menu.
+  If supported, use Install app or Add to home screen. Launch the icon
+  and sign in if prompted. Actual install availability depends on browser,
+  private access authentication and device settings. No native Android/iOS
+  store release. The service worker does NOT cache private pages, credentials,
+  APIs or transactions. Internet access is required; offline navigation shows
+  a generic reconnect message.
+- Test on laptop and phone again: verify V21, log in with a fictional
+  account, inspect the new security panel and Updates, sign into the same
+  fictional account in two browsers, revoke other sessions, check both.
+  Test password change using a disposable test account only. Attempt mobile
+  install, then verify existing video/audio, manual reconnect and simulated
+  purchases as in V20 below.
+- Automated local tests cover V20->V21 migration, session hashing, access
+  isolation, consent and password checks, recovery invalidation, alerts,
+  existing order/payment/payout/refund flows and live signaling. Real mobile
+  installation, camera permissions and device/network capacity still need
+  testing. This is not a production security audit, identity verification,
+  multi-factor authentication, payment service or commercial launch.
 
 PHASE 20 — LIVE TEST ON LAPTOP AND PHONE
 - On seller laptop, Studio > Go live. Select a title and product. Choose
