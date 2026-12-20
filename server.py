@@ -5,7 +5,8 @@ from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
-import re
+from urllib.error import HTTPError, URLError
+import re, socket, ssl
 from datetime import datetime, timezone
 
 ROOT = Path(__file__).resolve().parent
@@ -148,9 +149,27 @@ turn_client = build_opener(NoTurnRedirect())
 turn_cache = {}
 turn_cache_lock = threading.Lock()
 turn_retry_after = 0
+turn_last_failure = "CF-RETRY"
+
+def turn_failure_code(exc, phase):
+    # Fixed codes only: never stringify exceptions, provider bodies or credentials.
+    if isinstance(exc, HTTPError):
+        status = exc.code
+        return f"CF-HTTP-{status}" if type(status) is int and 300 <= status <= 599 else "CF-HTTP-ERROR"
+    if isinstance(exc, URLError):
+        exc = exc.reason
+    if isinstance(exc, ssl.SSLError):
+        return "CF-TLS"
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return "CF-TIMEOUT"
+    if isinstance(exc, socket.gaierror):
+        return "CF-DNS"
+    if isinstance(exc, OSError):
+        return "CF-NETWORK"
+    return phase
 
 def cloudflare_ice(uid):
-    global turn_retry_after
+    global turn_retry_after, turn_last_failure
     with turn_cache_lock:
         now = time.monotonic()
         for k, (expiry, _) in list(turn_cache.items()):
@@ -158,19 +177,27 @@ def cloudflare_ice(uid):
                 del turn_cache[k]
         if uid in turn_cache:
             return turn_cache[uid][1]
-        require(now >= turn_retry_after, "Streaming relay temporarily unavailable. Try again shortly.", 503)
+        require(now >= turn_retry_after, f"Streaming relay temporarily unavailable ({turn_last_failure}). Retry after 10 seconds.", 503)
         # Bound issuance during the private preview; each cached credential is reused.
         require(len(turn_cache) < 200, "Private relay test capacity reached. Try again later.", 429)
+        require(CF_SECRET != CF_KEY_ID, "Streaming relay setup error (CF-SAME-KEY). Use the separate key ID and secret.", 503)
+        require(not any(ch.isspace() for ch in CF_SECRET), "Streaming relay setup error (CF-SECRET-SPACE). Paste only the full TURN key secret.", 503)
         url = f"https://rtc.live.cloudflare.com/v1/turn/keys/{CF_KEY_ID}/credentials/generate-ice-servers"
         req = Request(url, data=json.dumps({"ttl": 7200, "customIdentifier": f"vyro-{uid}"}).encode(),
                       headers={"Authorization": "Bearer " + CF_SECRET, "Content-Type": "application/json"},
                       method="POST")
+        phase = "CF-REQUEST"
         try:
             with turn_client.open(req, timeout=7) as res:
                 raw = res.read(65537)
+            phase = "CF-RESPONSE-SIZE"
             if len(raw) > 65536:
                 raise ValueError("Response too large")
+            phase = "CF-JSON"
             result = json.loads(raw)
+            phase = "CF-RESPONSE-SHAPE"
+            if not isinstance(result, dict) or not isinstance(result.get("iceServers"), list):
+                raise ValueError("Invalid ICE server response")
             valid = []
             has_turn = False
             for entry in result["iceServers"]:
@@ -192,14 +219,21 @@ def cloudflare_ice(uid):
                     valid.append({"urls": relays, "username": username, "credential": credential})
                     has_turn = True
             if not has_turn:
+                phase = "CF-NO-RELAY"
                 raise ValueError("No usable TURN relay")
-        except Exception:
-            # Do not expose provider responses, API headers or key material.
+        except Exception as exc:
+            # No provider text, user data, headers, full URL or keys are logged.
+            turn_last_failure = turn_failure_code(exc, phase)
+            if isinstance(exc, HTTPError):
+                exc.close()
             turn_retry_after = time.monotonic() + 10
-            raise Problem("Streaming relay unavailable. Ask the owner to verify Cloudflare TURN settings and try again.", 503)
+            print(f"VYRO relay diagnostic: {turn_last_failure}", flush=True)
+            raise Problem(f"Streaming relay unavailable ({turn_last_failure}). Ask the owner to check the relay.", 503) from None
         answer = {"iceServers": STUN and [{"urls": STUN}] + valid or valid,
                   "relayConfigured": True, "relayProvider": "Cloudflare"}
         turn_cache[uid] = (time.monotonic() + 3600, answer)
+        turn_last_failure = "CF-RETRY"
+        print("VYRO relay diagnostic: CF-OK (credentials received; media connection not yet verified)", flush=True)
         return answer
 
 def ice_config(uid):
@@ -641,5 +675,5 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(500,{"error":"Server error. Try again."})
 if __name__=="__main__":
     port=int(os.environ.get("PORT","8000"))
-    print(f"VYRO LIVE 14.0 private test listening on {port}",flush=True)
+    print(f"VYRO LIVE 14.0 private test with relay diagnostic 1 listening on {port}",flush=True)
     ThreadingHTTPServer(("0.0.0.0",port),Handler).serve_forever()
