@@ -1,19 +1,62 @@
-VYRO LIVE 16.0 — Seller dashboard, order updates, reviews and inventory
+VYRO LIVE 17.0 — Seller approval, shops, categories and account recovery
 20 December 2026 | PRIVATE TEST ONLY | Mauritius, MUR
 
-DEPLOY V16
+DEPLOY V17
 1. End any active test broadcast and leave the broadcast on your phone.
-2. Extract the ZIP into a fresh folder. Upload all 11 files inside to
+2. Extract the new ZIP into a NEW folder named VYRO17 (not VYRO16).
+   Open this README.txt and confirm its first line says VYRO LIVE 17.0.
+   Upload all 11 source files to:
    https://github.com/vyrolivemu-cell/vyro-live/upload/main
-   Commit to main: VYRO LIVE Version 16.0 upgrade.
-3. Wait for green Live in Render, then press Ctrl+F5 on the laptop.
+   Commit to main: VYRO LIVE Version 17.0 upgrade.
+3. Wait for the green Live status in Render, then press Ctrl+F5 on the laptop.
    https://vyro-live-2lvj.onrender.com/
-4. Do not change your four configured environment variables, preview/owner
-   passwords, Cloudflare TURN credentials, VYRO_DB or 1 GB /data disk.
-   Do not upload passwords, keys, actual customer information or a database.
-5. Check owner dashboard: database ID, existing demo sales, commission and
-   accounts should remain the same. Retain the previous working ZIP.
-   Two new tables are created in the existing database; orders are not deleted.
+   Confirm "Private preview 17.0" in the sidebar or "17.0" on your phone.
+4. Keep the existing environment variables, preview and owner passwords,
+   Cloudflare TURN credentials, VYRO_DB and 1 GB /data persistent disk.
+   NEVER upload secrets, recovery codes, customer information or the database.
+5. Check owner dashboard: database ID and all sales, reviews, and accounts
+   should match the previous version. Preserve your V16 ZIP and back up your
+   database securely before upgrading. Additive migration preserves existing
+   sellers with listings or sales as approved demo sellers (not verified).
+   New accounts are buyers by default. No actual payments are enabled.
+
+PHASE 17 — TEST IN THIS ORDER
+- Existing VYRO Electronics seller: Studio should show Selling access approved.
+  Click View my shop. On the buyer phone, Explore > Browse shops, then open the
+  shop, follow/unfollow and view current products and ratings. Browse categories
+  from the Explore screen. Each category and shop has its own latest 100
+  listings; the directory shows the latest 100 approved shops.
+- Test seller application: use a separate fictional new account. Open Studio,
+  enter demo shop name and description; submit the application. You can still
+  buy with that account, but cannot publish or broadcast while pending.
+- Owner portal: https://vyro-live-2lvj.onrender.com/owner
+  Unlock with your existing owner password. Seller approvals tab shows pending
+  applications first (latest 250). Approve the new seller. On the applicant
+  account, refresh approval status in Studio; listing and live controls should
+  now appear. Reject permits resubmission. Revoke hides existing listings and
+  closes active broadcasts, but preserves order history and order fulfillment.
+  Restore selling returns access. Keep suspension separate from selling access.
+- Optional "Mark demo reviewed": after reviewing fictional shop information,
+  add a DEMO marker to an approved shop. The marker does NOT confirm a real
+  identity, company registration, KYC, quality or trustworthiness. Editing the
+  shop name/bio, revoking or restoring selling access clears the marker.
+  Do NOT enter real identity cards, bank details or actual business documents.
+- Account recovery: sign into a test account > Account > Generate recovery code
+  with the current password. Save the random one-time code privately, e.g. in a
+  password manager. Do not send it in chat or screenshots. Creating a new code
+  invalidates the previous code. Only its hash is stored in SQLite.
+  Use a separate test account before trying recovery on your main account:
+  sign out > Forgot your password? > email, recovery code, new password.
+  A successful reset uses up the code and revokes existing sessions, including
+  active broadcasts for that user. Sign in with the new password, then generate
+  a fresh code. Without the code, this release has no email/SMS/owner recovery
+  workflow. There is no real identity verification service. Attempt limits are
+  in memory on this single preview instance and reset on restart.
+- Confirm existing demo order history, review rating, commission and stock.
+  The Cloudflare request and live.js remain unchanged. Test live video/audio
+  between laptop and phone again. This is a private preview, not a production
+  security certification. Local API/DB and client-rendering tests passed; real
+  browser, device and network tests still need to be done on the deployment.
 
 PHASE 16 — WHAT TO TEST
 - Seller Studio now shows sales overview. For the two existing demo sales from

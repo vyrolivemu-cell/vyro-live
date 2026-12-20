@@ -1,4 +1,4 @@
-"""VYRO LIVE 16.0 — password-protected single-instance test service."""
+"""VYRO LIVE 17.0 — password-protected single-instance test service."""
 import csv, io, base64, hashlib, hmac, json, os, secrets, sqlite3, threading, time
 from contextlib import contextmanager
 from pathlib import Path
@@ -105,6 +105,20 @@ with db() as c:
     # Backfill pending sales once, without re-marking read notifications on restart.
     c.execute("""INSERT OR IGNORE INTO notifications(uid,order_id,event,created_at)
         SELECT seller,id,'new_sale',COALESCE(created_at,?) FROM orders WHERE delivery_status='placed'""",(int(time.time()),))
+    # Additive, one-time migration: preserve existing sellers, not ordinary buyers.
+    if "seller_status" not in [r["name"] for r in c.execute("PRAGMA table_info(users)")]:
+        c.execute("ALTER TABLE users ADD COLUMN seller_status TEXT NOT NULL DEFAULT 'none'")
+        c.execute("""UPDATE users SET seller_status='approved' WHERE
+            EXISTS(SELECT 1 FROM products WHERE uid=users.id) OR
+            EXISTS(SELECT 1 FROM orders WHERE seller=users.id)""")
+    for column,definition in (
+        ("seller_reviewed","INTEGER NOT NULL DEFAULT 0"),
+        ("seller_requested_at","INTEGER"),
+        ("seller_decided_at","INTEGER"),
+        ("recovery_hash","TEXT"),
+    ):
+        if column not in [r["name"] for r in c.execute("PRAGMA table_info(users)")]:
+            c.execute(f"ALTER TABLE users ADD COLUMN {column} {definition}")
     c.execute("DELETE FROM sessions WHERE expires<=?", (int(time.time()),))
 
 class Problem(Exception):
@@ -139,10 +153,42 @@ def shop_name(c, uid):
     row=c.execute("SELECT shop FROM profiles WHERE uid=?", (uid,)).fetchone()
     return row["shop"] if row else f"Seller {uid}"
 
-def product_list(c, uid, only=None, ids=None):
+def approved_seller(c, uid):
+    require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0 AND seller_status='approved'",(uid,)).fetchone(),
+            "Seller approval required. Open Studio to check your application.",403)
+
+# Rate limits are scoped to this single preview instance and reset on restart.
+# Bound both per-account attempts and total requests before expensive password work.
+auth_attempts={}
+auth_lock=threading.Lock()
+def limit_auth(action, identity):
+    now=time.monotonic()
+    with auth_lock:
+        for key, attempts in list(auth_attempts.items()):
+            auth_attempts[key]=[t for t in attempts if now-t<300]
+            if not auth_attempts[key]: del auth_attempts[key]
+        total=auth_attempts.setdefault((action,"*"),[])
+        entry=auth_attempts.setdefault((action,identity),[])
+        require(len(total)<120 and len(entry)<8,"Too many attempts. Wait five minutes and try again.",429)
+        total.append(now);entry.append(now)
+
+def public_shop(c, uid, seller):
+    row=c.execute("""SELECT u.id,COALESCE(p.shop,'Seller '||u.id) AS shop,
+        COALESCE(p.bio,'') AS bio,u.seller_reviewed,
+        (SELECT COUNT(*) FROM follows WHERE seller=u.id) AS followers,
+        EXISTS(SELECT 1 FROM follows WHERE seller=u.id AND uid=?) AS following,
+        (SELECT COUNT(*) FROM products WHERE uid=u.id AND hidden=0 AND paused=0) AS product_count,
+        (SELECT COUNT(*) FROM reviews WHERE seller=u.id AND hidden=0) AS review_count,
+        (SELECT AVG(rating) FROM reviews WHERE seller=u.id AND hidden=0) AS seller_rating
+        FROM users u LEFT JOIN profiles p ON p.uid=u.id
+        WHERE u.id=? AND u.suspended=0 AND u.seller_status='approved'""",(uid,seller)).fetchone()
+    require(row,"Shop unavailable",404)
+    return dict(row)
+
+def product_list(c, uid, only=None, ids=None, public=False, cat=None):
     sql = """SELECT p.id,p.uid AS seller,p.name,p.price,p.stock,p.hidden,p.paused,p.revision,p.category,p.description,
-             COALESCE(pr.shop,'Seller '||p.uid) AS shop,COALESCE(pr.bio,'') AS bio,
-             ((p.hidden=0 AND p.paused=0 AND u.suspended=0) AND EXISTS(SELECT 1 FROM photos WHERE pid=p.id)) AS has_photo,
+             COALESCE(pr.shop,'Seller '||p.uid) AS shop,COALESCE(pr.bio,'') AS bio,u.seller_reviewed AS seller_reviewed,
+             ((p.hidden=0 AND p.paused=0 AND u.suspended=0 AND u.seller_status='approved') AND EXISTS(SELECT 1 FROM photos WHERE pid=p.id)) AS has_photo,
              EXISTS(SELECT 1 FROM photos WHERE pid=p.id) AS photo_exists,
              (SELECT COUNT(*) FROM likes WHERE pid=p.id) AS likes,
              EXISTS(SELECT 1 FROM likes WHERE pid=p.id AND uid=?) AS liked,
@@ -152,7 +198,9 @@ def product_list(c, uid, only=None, ids=None):
              FROM products p JOIN users u ON u.id=p.uid LEFT JOIN profiles pr ON p.uid=pr.uid"""
     params=[uid,uid]
     if only is not None: sql+=" WHERE p.uid=?"; params.append(only)
-    else: sql+=" WHERE p.hidden=0 AND p.paused=0 AND u.suspended=0"
+    else: sql+=" WHERE 1=1"
+    if only is None or public: sql+=" AND p.hidden=0 AND p.paused=0 AND u.suspended=0 AND u.seller_status='approved'"
+    if cat is not None: sql+=" AND p.category=?";params.append(cat)
     if ids is not None:
         if not ids: return []
         sql+=" AND p.id IN ("+",".join("?" for _ in ids)+")"
@@ -306,6 +354,7 @@ def live(path, post, d, uid):
         if path=="start" and post:
             title=clean(d.get("title"),100); product=d.get("product")
             with db() as c:
+                approved_seller(c,uid)
                 require(c.execute("SELECT id FROM products WHERE id=? AND uid=? AND hidden=0 AND paused=0 AND stock>0",(product,uid)).fetchone(),"Choose your own product")
                 shop=shop_name(c,uid)
             for k,r in list(rooms.items()):
@@ -335,6 +384,7 @@ def live(path, post, d, uid):
         is_host=d.get("host") is True
         if is_host:
             require(r["owner"]==uid,"Not the broadcast host",403)
+            with db() as c: approved_seller(c,uid)
             r["seen"]=now
         else:
             member=r["members"].get(d.get("peer"))
@@ -413,7 +463,7 @@ def seller_dashboard(c, uid, now):
     return {"periods":result,"fulfillment":fulfillment,"inventory":inventory,"rating":rating}
 
 def seller_reviews(c, seller):
-    require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0",(seller,)).fetchone(),"Shop unavailable",404)
+    require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0 AND seller_status='approved'",(seller,)).fetchone(),"Shop unavailable",404)
     summary=dict(c.execute("SELECT COUNT(*) AS count,AVG(rating) AS average FROM reviews WHERE seller=? AND hidden=0",(seller,)).fetchone())
     rows=[dict(r) for r in c.execute("""SELECT r.rating,r.comment,r.updated_at,o.product
         FROM reviews r JOIN orders o ON o.id=r.order_id
@@ -429,6 +479,8 @@ def route(path, post, d, session):
             email=clean(d.get("email"),254).lower(); password=d.get("password")
             require("@" in email and not any(x.isspace() for x in email),"Enter a valid email address")
             require(isinstance(password,str) and 10<=len(password)<=256,"Use a password of at least 10 characters")
+            limit_auth("register" if path.endswith("register") else "login",email)
+            c.execute("BEGIN IMMEDIATE")
             if path.endswith("register"):
                 require(not c.execute("SELECT id FROM users WHERE email=?",(email,)).fetchone(),"Account already exists. Sign in instead.")
                 salt=secrets.token_hex(16)
@@ -440,24 +492,73 @@ def route(path, post, d, session):
             c.execute("DELETE FROM sessions WHERE expires<=?",(now,))
             c.execute("INSERT INTO sessions(token,uid,expires) VALUES(?,?,?)",(token,user["id"],now+86400))
             return {"token":token}
+        if path=="/api/recovery/reset" and post:
+            email=clean(d.get("email"),254).lower()
+            code=clean(d.get("code"),128); password=d.get("password")
+            require(isinstance(password,str) and 10<=len(password)<=256,"Use a new password of at least 10 characters")
+            limit_auth("recovery-reset",email)
+            c.execute("BEGIN IMMEDIATE")
+            user=c.execute("SELECT id,recovery_hash,suspended FROM users WHERE email=?",(email,)).fetchone()
+            hashed=hashlib.sha256(code.encode()).hexdigest()
+            require(user and not user["suspended"] and user["recovery_hash"] and hmac.compare_digest(user["recovery_hash"],hashed),
+                    "Invalid email or recovery code",401)
+            salt=secrets.token_hex(16)
+            c.execute("UPDATE users SET password=?,salt=?,recovery_hash=NULL WHERE id=?",(digest(password,salt),salt,user["id"]))
+            c.execute("DELETE FROM sessions WHERE uid=?",(user["id"],))
+            c.commit()
+            close_moderated_rooms(user=user["id"])
+            return {"ok":True}
         if path=="/api/products" and not post: return product_list(c,uid)
+        if path.startswith("/api/category/") and not post:
+            index=path.rsplit("/",1)[-1]
+            require(index.isdecimal() and len(index)<=2 and int(index)<len(CATEGORIES),"Category not found",404)
+            return product_list(c,uid,cat=CATEGORIES[int(index)])
+        if path=="/api/shops" and not post:
+            return [public_shop(c,uid,r["id"]) for r in c.execute("SELECT id FROM users WHERE suspended=0 AND seller_status='approved' ORDER BY id DESC LIMIT 100")]
+        if path.startswith("/api/shop/") and not post:
+            seller=int(path.rsplit("/",1)[-1])
+            return {"shop":public_shop(c,uid,seller),"products":product_list(c,uid,only=seller,public=True),"reviews":seller_reviews(c,seller)}
         if path.startswith("/api/seller-reviews/") and not post:
             seller=int(path.rsplit("/",1)[-1])
             return seller_reviews(c,seller)
         if path.startswith("/api/photo/") and not post:
             pid=path.rsplit("/",1)[1]; require(pid.isdecimal(),"Not found",404)
-            img=c.execute("SELECT ph.jpeg FROM photos ph JOIN products p ON p.id=ph.pid JOIN users u ON u.id=p.uid WHERE ph.pid=? AND p.hidden=0 AND p.paused=0 AND u.suspended=0",(pid,)).fetchone()
+            img=c.execute("SELECT ph.jpeg FROM photos ph JOIN products p ON p.id=ph.pid JOIN users u ON u.id=p.uid WHERE ph.pid=? AND p.hidden=0 AND p.paused=0 AND u.suspended=0 AND u.seller_status='approved'",(pid,)).fetchone()
             require(img,"Image not found",404)
             return ("image/jpeg",img["jpeg"])
         require(uid,"Sign in first",401)
         if path=="/api/logout" and post:
             c.execute("DELETE FROM sessions WHERE token=?",(session,)); return {"ok":True}
         if path=="/api/me" and not post:
-            user=c.execute("SELECT email FROM users WHERE id=?",(uid,)).fetchone()
+            user=c.execute("SELECT email,seller_status,seller_reviewed,recovery_hash IS NOT NULL AS recovery_ready FROM users WHERE id=?",(uid,)).fetchone()
             profile=c.execute("SELECT shop,bio,display_name FROM profiles WHERE uid=?",(uid,)).fetchone()
-            return {"id":uid,"email":user["email"],"shop":profile["shop"] if profile else shop_name(c,uid),"bio":profile["bio"] if profile else "","display_name":profile["display_name"] if profile else ""}
+            return {"id":uid,**dict(user),"shop":profile["shop"] if profile else shop_name(c,uid),"bio":profile["bio"] if profile else "","display_name":profile["display_name"] if profile else ""}
+        if path=="/api/seller/apply" and post:
+            shop=clean(d.get("shop"),60);bio=clean(d.get("bio",""),240,0)
+            require(d.get("demo_only") is True,"Confirm this is a demo seller application")
+            c.execute("BEGIN IMMEDIATE")
+            current=c.execute("SELECT seller_status FROM users WHERE id=? AND suspended=0",(uid,)).fetchone()
+            require(current and current["seller_status"] in ("none","rejected"),"An application is already pending or selling access is restricted",409)
+            c.execute("INSERT INTO profiles(uid,shop,bio) VALUES(?,?,?) ON CONFLICT(uid) DO UPDATE SET shop=excluded.shop,bio=excluded.bio",(uid,shop,bio))
+            c.execute("UPDATE users SET seller_status='pending',seller_reviewed=0,seller_requested_at=?,seller_decided_at=NULL WHERE id=?",(now,uid))
+            return {"ok":True}
+        if path=="/api/recovery/create" and post:
+            password=d.get("password")
+            require(isinstance(password,str) and 10<=len(password)<=256,"Enter your current password")
+            limit_auth("recovery-create",str(uid))
+            c.execute("BEGIN IMMEDIATE")
+            user=c.execute("SELECT u.password,u.salt FROM users u JOIN sessions s ON s.uid=u.id WHERE u.id=? AND u.suspended=0 AND s.token=? AND s.expires>?",(uid,session,now)).fetchone()
+            require(user and hmac.compare_digest(user["password"],digest(password,user["salt"])),"Incorrect current password",401)
+            code=secrets.token_urlsafe(24)
+            c.execute("UPDATE users SET recovery_hash=? WHERE id=?",(hashlib.sha256(code.encode()).hexdigest(),uid))
+            return {"code":code}
         if path=="/api/profile" and post:
+            c.execute("BEGIN IMMEDIATE")
+            approved_seller(c,uid)
             shop=clean(d.get("shop"),60); bio=clean(d.get("bio",""),240,0)
+            old=c.execute("SELECT shop,bio FROM profiles WHERE uid=?",(uid,)).fetchone()
+            if not old or old["shop"]!=shop or old["bio"]!=bio:
+                c.execute("UPDATE users SET seller_reviewed=0 WHERE id=?",(uid,))
             c.execute("INSERT INTO profiles(uid,shop,bio) VALUES(?,?,?) ON CONFLICT(uid) DO UPDATE SET shop=excluded.shop,bio=excluded.bio",(uid,shop,bio))
             return {"ok":True}
         if path=="/api/display-name" and post:
@@ -499,6 +600,7 @@ def route(path, post, d, session):
             pid=d.get("id"); rev=d.get("revision"); stock=d.get("stock")
             require(type(pid)==int and type(rev)==int and type(stock)==int and 0<=stock<=100000,"Enter valid stock")
             c.execute("BEGIN IMMEDIATE")
+            approved_seller(c,uid)
             require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0",(uid,)).fetchone(),"Account unavailable",403)
             product=c.execute("SELECT revision FROM products WHERE id=? AND uid=?",(pid,uid)).fetchone()
             require(product,"Your listing was not found",404)
@@ -510,6 +612,8 @@ def route(path, post, d, session):
             require(isinstance(ids,list) and len(ids)<=25 and all(type(pid)==int for pid in ids),"Invalid cart")
             return product_list(c,uid,ids=ids)
         if path=="/api/products" and post:
+            c.execute("BEGIN IMMEDIATE")
+            approved_seller(c,uid)
             name=clean(d.get("name"),120); price=d.get("price"); stock=d.get("stock")
             require(type(price)==int and 0<price<=100000000 and type(stock)==int and 0<stock<=100000,"Enter valid price and stock")
             img=d.get("photo",""); raw=decode_photo(img) if img else None
@@ -523,6 +627,7 @@ def route(path, post, d, session):
             require(type(pid)==int and type(rev)==int,"Invalid listing")
             require(type(price)==int and 0<price<=100000000 and type(stock)==int and 0<=stock<=100000,"Enter valid price and stock")
             c.execute("BEGIN IMMEDIATE")
+            approved_seller(c,uid)
             require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0",(uid,)).fetchone(),"Account unavailable",403)
             p=c.execute("SELECT * FROM products WHERE id=? AND uid=?",(pid,uid)).fetchone()
             require(p,"Your listing was not found",404)
@@ -540,6 +645,7 @@ def route(path, post, d, session):
             pid=d.get("id"); paused=d.get("paused")
             require(type(pid)==int and type(paused)==bool,"Invalid listing action")
             c.execute("BEGIN IMMEDIATE")
+            approved_seller(c,uid)
             require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0",(uid,)).fetchone(),"Account unavailable",403)
             require(c.execute("SELECT id FROM products WHERE id=? AND uid=?",(pid,uid)).fetchone(),"Your listing was not found",404)
             c.execute("UPDATE products SET paused=?,revision=revision+1 WHERE id=?",(int(paused),pid))
@@ -547,19 +653,19 @@ def route(path, post, d, session):
             if paused: close_moderated_rooms(product=pid)
             return {"ok":True}
         if path=="/api/like" and post:
-            pid=d.get("id"); require(c.execute("SELECT p.id FROM products p JOIN users u ON p.uid=u.id WHERE p.id=? AND p.hidden=0 AND p.paused=0 AND u.suspended=0",(pid,)).fetchone(),"Product not found",404)
+            pid=d.get("id"); require(c.execute("SELECT p.id FROM products p JOIN users u ON p.uid=u.id WHERE p.id=? AND p.hidden=0 AND p.paused=0 AND u.suspended=0 AND u.seller_status='approved'",(pid,)).fetchone(),"Product not found",404)
             if d.get("active") is True: c.execute("INSERT OR IGNORE INTO likes VALUES(?,?)",(uid,pid))
             else: c.execute("DELETE FROM likes WHERE uid=? AND pid=?",(uid,pid))
             return {"ok":True}
         if path=="/api/follow" and post:
-            seller=d.get("seller"); require(seller!=uid and c.execute("SELECT id FROM users WHERE id=? AND suspended=0",(seller,)).fetchone(),"Choose another seller")
+            seller=d.get("seller"); require(seller!=uid and c.execute("SELECT id FROM users WHERE id=? AND suspended=0 AND seller_status='approved'",(seller,)).fetchone(),"Choose another seller")
             if d.get("active") is True: c.execute("INSERT OR IGNORE INTO follows VALUES(?,?)",(uid,seller))
             else: c.execute("DELETE FROM follows WHERE uid=? AND seller=?",(uid,seller))
             return {"ok":True}
         if path=="/api/buy" and post:
             c.execute("BEGIN IMMEDIATE")
             require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0",(uid,)).fetchone(),"Account unavailable",403)
-            p=c.execute("SELECT p.* FROM products p JOIN users u ON p.uid=u.id WHERE p.id=? AND p.hidden=0 AND p.paused=0 AND u.suspended=0",(d.get("id"),)).fetchone()
+            p=c.execute("SELECT p.* FROM products p JOIN users u ON p.uid=u.id WHERE p.id=? AND p.hidden=0 AND p.paused=0 AND u.suspended=0 AND u.seller_status='approved'",(d.get("id"),)).fetchone()
             require(p and p["stock"]>0 and p["uid"]!=uid,"Unavailable or your own product")
             require(d.get("expected_price",p["price"])==p["price"],"Price changed. Refresh the marketplace before purchasing.",409)
             c.execute("UPDATE products SET stock=stock-1,revision=revision+1 WHERE id=?",(p["id"],))
@@ -593,7 +699,7 @@ def route(path, post, d, session):
                 return json.loads(prior["receipt"])
             verified=[]
             for pid,qty,price in lines:
-                p=c.execute("SELECT p.* FROM products p JOIN users u ON p.uid=u.id WHERE p.id=? AND p.hidden=0 AND p.paused=0 AND u.suspended=0",(pid,)).fetchone()
+                p=c.execute("SELECT p.* FROM products p JOIN users u ON p.uid=u.id WHERE p.id=? AND p.hidden=0 AND p.paused=0 AND u.suspended=0 AND u.seller_status='approved'",(pid,)).fetchone()
                 require(p and p["uid"]!=uid,"A cart product is unavailable or belongs to you.",409)
                 require(p["price"]==price,"A price changed. Refresh your cart and review before buying.",409)
                 require(p["stock"]>=qty,"Insufficient stock for "+p["name"]+". Refresh your cart.",409)
@@ -685,14 +791,20 @@ def owner_overview():
             (SELECT COUNT(DISTINCT uid) FROM products) AS sellers,
             (SELECT COUNT(DISTINCT buyer) FROM orders) AS buyers,
             (SELECT COUNT(*) FROM products) AS products,
-            (SELECT COUNT(*) FROM products p JOIN users u ON p.uid=u.id WHERE p.hidden=0 AND p.paused=0 AND u.suspended=0) AS visible_products""").fetchone())
-        users=[dict(r) for r in c.execute("""SELECT u.id,u.email,u.suspended,
+            (SELECT COUNT(*) FROM products p JOIN users u ON p.uid=u.id WHERE p.hidden=0 AND p.paused=0 AND u.suspended=0 AND u.seller_status='approved') AS visible_products""").fetchone())
+        users=[dict(r) for r in c.execute("""SELECT u.id,u.email,u.suspended,u.seller_status,u.seller_reviewed,u.seller_requested_at,u.seller_decided_at,
+            COALESCE(pr.bio,'') AS bio,
             COALESCE(pr.shop,'Seller '||u.id) AS shop,
             (SELECT COUNT(*) FROM products WHERE uid=u.id) AS products,
             (SELECT COUNT(*) FROM orders WHERE seller=u.id) AS sales,
             (SELECT COUNT(*) FROM orders WHERE buyer=u.id) AS purchases
             FROM users u LEFT JOIN profiles pr ON pr.uid=u.id ORDER BY u.id DESC LIMIT 250""")]
-        listings=[dict(r) for r in c.execute("""SELECT p.id,p.name,p.price,p.stock,p.hidden,p.paused,p.revision,p.category,p.description,p.uid AS seller,u.suspended,
+        applications=[dict(r) for r in c.execute("""SELECT u.id,u.email,u.suspended,u.seller_status,u.seller_reviewed,u.seller_requested_at,u.seller_decided_at,
+            COALESCE(pr.shop,'Seller '||u.id) AS shop,COALESCE(pr.bio,'') AS bio
+            FROM users u LEFT JOIN profiles pr ON pr.uid=u.id WHERE u.seller_status!='none'
+            ORDER BY CASE WHEN u.seller_status='pending' THEN 0 ELSE 1 END,u.id DESC LIMIT 250""")]
+        counts["pending_sellers"]=c.execute("SELECT COUNT(*) FROM users WHERE seller_status='pending'").fetchone()[0]
+        listings=[dict(r) for r in c.execute("""SELECT p.id,p.name,p.price,p.stock,p.hidden,p.paused,p.revision,p.category,p.description,p.uid AS seller,u.suspended,u.seller_status,
             COALESCE(pr.shop,'Seller '||p.uid) AS shop FROM products p JOIN users u ON u.id=p.uid
             LEFT JOIN profiles pr ON pr.uid=p.uid ORDER BY p.id DESC LIMIT 250""")]
         orders=[dict(r) for r in c.execute("""SELECT id,buyer,seller,product,amount,commission,created_at,delivery_status,updated_at,quantity,unit_price,checkout_id
@@ -706,7 +818,7 @@ def owner_overview():
         prune_rooms()
         active=[{"id":rid,"title":r["title"],"seller":r["owner"],"shop":r["shop"],"product":r["product"],"viewers":len(r["members"])} for rid,r in rooms.items()]
     return {"metrics":{**sums,**counts,"seller_share":sums["gross"]-sums["commission"],"live":len(active),
-        "viewers":sum(x["viewers"] for x in active)},"users":users,"listings":listings,"orders":orders,"broadcasts":active,"audit":audit,"reviews":reviews,
+        "viewers":sum(x["viewers"] for x in active)},"users":users,"applications":applications,"listings":listings,"orders":orders,"broadcasts":active,"audit":audit,"reviews":reviews,
         "relayConfigured":CF_READY or (not CF_REQUESTED and bool(TURN)),"relayProvider":"Cloudflare" if CF_READY else ("Custom TURN" if TURN and not CF_REQUESTED else ""),"relaySettingsError":CF_REQUESTED and not CF_READY,"databaseDirectory":str(DB.parent),"storage":storage,"limit":250}
 
 def csv_cell(value):
@@ -744,6 +856,26 @@ def owner_route(path,post,d,token):
             owner_audit(c,"Suspend account" if state else "Restore account",uid)
         if state: close_moderated_rooms(user=uid)
         return {"ok":True}
+    if path=="seller" and post:
+        uid=d.get("id");action=d.get("action")
+        require(type(uid)==int and uid>0 and isinstance(action,str) and action in ("approve","reject","revoke","restore","review","unreview"),"Invalid seller action")
+        with db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row=c.execute("SELECT seller_status,suspended,seller_reviewed FROM users WHERE id=?",(uid,)).fetchone()
+            require(row,"Seller not found",404)
+            state=row["seller_status"]
+            transitions={"approve":("pending","approved"),"reject":("pending","rejected"),"revoke":("approved","revoked"),"restore":("revoked","approved")}
+            if action in transitions:
+                old,new=transitions[action]
+                require(state==old,"Seller status changed. Refresh the dashboard.",409)
+                if new=="approved": require(not row["suspended"],"Restore the account before approving selling access",409)
+                c.execute("UPDATE users SET seller_status=?,seller_reviewed=0,seller_decided_at=? WHERE id=?",(new,int(time.time()),uid))
+            else:
+                require(state=="approved" and not row["suspended"],"Only active approved sellers can receive a demo review marker",409)
+                c.execute("UPDATE users SET seller_reviewed=? WHERE id=?",(int(action=="review"),uid))
+            owner_audit(c,"Seller "+action,uid)
+        if action=="revoke": close_moderated_rooms(user=uid)
+        return {"ok":True}
     if path=="listing" and post:
         pid=d.get("id"); state=d.get("hidden")
         require(type(pid)==int and pid>0 and type(state)==bool,"Invalid listing action")
@@ -780,6 +912,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control","no-store")
         self.send_header("X-Content-Type-Options","nosniff")
         self.send_header("Referrer-Policy","no-referrer")
+        self.send_header("X-Frame-Options","DENY")
         if challenge: self.send_header("WWW-Authenticate",'Basic realm="VYRO private preview"')
         self.end_headers()
         if self.command=="HEAD": return
@@ -819,5 +952,5 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(500,{"error":"Server error. Try again."})
 if __name__=="__main__":
     port=int(os.environ.get("PORT","8000"))
-    print(f"VYRO LIVE 16.0 private test listening on {port}",flush=True)
+    print(f"VYRO LIVE 17.0 private test listening on {port}",flush=True)
     ThreadingHTTPServer(("0.0.0.0",port),Handler).serve_forever()

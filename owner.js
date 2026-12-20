@@ -10,7 +10,7 @@ function label(text,cls=""){return el("span","pill "+cls,text)}
 function msg(text,error=false){const e=$("ownerNotice");e.textContent=text;e.classList.toggle("error",error);e.hidden=!text}
 function showGate(message=""){
  ownerToken="";snapshot=null;
- for(const id of ["ownerOrders","ownerUsers","ownerListings","ownerBroadcasts","ownerAudit","ownerReviews"])$(id).replaceChildren();
+ for(const id of ["ownerOrders","ownerUsers","ownerListings","ownerBroadcasts","ownerAudit","ownerReviews","ownerApplications"])$(id).replaceChildren();
  $("ownerDashboard").hidden=true;$("ownerLogout").hidden=true;$("ownerGate").hidden=false;$("ownerPassword").value="";
  if(message)msg(message,true);else msg("")
 }
@@ -71,12 +71,26 @@ function renderUsers(){
  });
  table("ownerUsers",["ID","Shop / email","Listings","Sales","Purchases","Status","Action"],rows,"No matching accounts.")
 }
+function renderApplications(){
+ if(!snapshot)return;
+ const q=$("sellerSearch").value.trim().toLowerCase(),names={pending:"Pending",approved:"Approved",rejected:"Rejected",revoked:"Revoked"};
+ const rows=(snapshot.applications||[]).filter(u=>[u.id,u.email,u.shop,u.seller_status].some(v=>String(v).toLowerCase().includes(q))).map(u=>{
+ const state=u.seller_status,actions=el("div","seller-owner-actions");
+ function add(name,what,warn){actions.append(action(name,what==="revoke"||what==="reject",()=>moderation("seller",{id:u.id,action:what},warn,"Seller status updated.")))}
+ if(state==="pending"){if(!u.suspended)add("Approve","approve","Approve this demo seller to list products and go live?");add("Reject","reject","Reject this demo application? The user can apply again.")}
+ if(state==="approved"){add("Revoke","revoke","Revoke selling access? Listings become unavailable and live broadcasts end; existing orders remain viewable.");if(!u.suspended)add(u.seller_reviewed?"Remove demo review":"Mark demo reviewed",u.seller_reviewed?"unreview":"review",u.seller_reviewed?"Remove the shop's demo review marker?":"Confirm you have reviewed the fictional shop details. This is not real identity verification.")}
+ if(state==="revoked"&&!u.suspended)add("Restore selling","restore","Restore this user's selling access?");
+ const identity=el("div","long-cell");identity.append(el("strong","",u.shop),el("p","muted",u.email),el("p","muted",u.bio||"No description"));
+ return ["#"+u.id,identity,date(u.seller_requested_at),label(names[state]||state,state==="approved"?"green":state==="pending"?"amber":"red"),u.suspended?"Suspended":u.seller_reviewed?"Demo reviewed":"Not identity verified",actions]
+ });
+ table("ownerApplications",["ID","Shop details","Applied (MU)","Selling access","Review status","Actions"],rows,"No matching seller applications.")
+}
 function renderListings(){
  if(!snapshot)return;
  const q=$("listingSearch").value.trim().toLowerCase();
  const rows=snapshot.listings.filter(p=>[p.id,p.name,p.shop,p.seller].some(x=>String(x).toLowerCase().includes(q))).map(p=>[
  "#"+p.id,longText(p.name+" · "+(p.category||"Other")),longText(p.shop),money(p.price),number(p.stock),
- p.hidden?label("Hidden","red"):p.suspended?label("Seller suspended","amber"):p.paused?label("Seller paused","amber"):label("Visible","green"),
+ p.hidden?label("Hidden","red"):p.suspended?label("Seller suspended","amber"):p.seller_status!=="approved"?label("Selling restricted","amber"):p.paused?label("Seller paused","amber"):label("Visible","green"),
  action(p.hidden?"Restore":"Hide",!p.hidden,()=>moderation("listing",{id:p.id,hidden:!p.hidden},p.hidden?"Restore this listing? It will remain unavailable if its seller is suspended.":"Hide this listing? Buyers cannot purchase it and its active broadcasts will end.",p.hidden?"Listing restored.":"Listing hidden."))
  ]);
  table("ownerListings",["ID","Product","Shop","Price","Stock","Status","Action"],rows,"No matching products.")
@@ -105,7 +119,7 @@ function render(){
  txt("splitSellerValue",money(m.seller_share));txt("splitVyroValue",money(m.commission));
  txt("relayStatus",snapshot.relaySettingsError?"Check settings":snapshot.relayConfigured?((snapshot.relayProvider||"TURN")+" · configured, unverified"):"Not configured");$("relayStatus").className="pill "+(snapshot.relayConfigured?"green":"amber");
  txt("dbPath","SQLite · "+snapshot.databaseDirectory);txt("storageId",snapshot.storage.identifier);txt("storageDate",date(snapshot.storage.created_at));
- renderOrders();renderUsers();renderListings();renderBroadcasts();renderReviews();renderAudit();
+ txt("pendingSellers",number(m.pending_sellers));renderApplications();renderOrders();renderUsers();renderListings();renderBroadcasts();renderReviews();renderAudit();
 }
 async function refresh(){snapshot=await api("overview");render()}
 async function unlock(){
@@ -133,7 +147,7 @@ document.addEventListener("DOMContentLoaded",async()=>{
  $("ownerLogout").onclick=()=>run(async()=>{try{await api("logout",{})}finally{showGate()}},"Owner dashboard locked.");
  $("reloadOwner").onclick=()=>run(refresh,"Dashboard refreshed.");
  $("downloadCsv").onclick=csvExport;
- $("orderSearch").oninput=renderOrders;$("userSearch").oninput=renderUsers;$("listingSearch").oninput=renderListings;
+ $("orderSearch").oninput=renderOrders;$("userSearch").oninput=renderUsers;$("listingSearch").oninput=renderListings;$("sellerSearch").oninput=renderApplications;
  document.querySelectorAll("[data-section]").forEach(b=>b.onclick=()=>switchTab(b.dataset.section));
  try{const result=await api("status");$("ownerSetup").hidden=result.configured;$("ownerLoginButton").disabled=!result.configured}
  catch(e){msg(e.message,true)}
