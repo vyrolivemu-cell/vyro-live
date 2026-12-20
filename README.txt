@@ -1,24 +1,79 @@
-VYRO LIVE 18.0 — Demo payment ledger and seller payout preparation
+VYRO LIVE 19.0 — Demo delivery, order support, refunds and dispute management
 20 December 2026 | PRIVATE TEST ONLY | Mauritius, MUR
 
-DEPLOY V18
-1. End active test broadcasts. Leave the broadcast on your phone.
-2. Extract this NEW ZIP into a NEW folder named VYRO18 (not VYRO17).
-   Open README.txt to confirm its first line says VYRO LIVE 18.0.
+DEPLOY V19
+1. End active test broadcasts. Back up your existing database privately
+   before deploying the new version. Do not delete the /data disk.
+2. Extract this NEW ZIP into a NEW folder named VYRO19 (not VYRO18).
+   Open README.txt to confirm its first line says VYRO LIVE 19.0.
    Upload all 11 source files inside to:
    https://github.com/vyrolivemu-cell/vyro-live/upload/main
-   Commit to main: VYRO LIVE 18.0 upgrade.
+   Commit to main: VYRO LIVE 19.0 upgrade.
 3. Wait for the green Live status in Render. Press Ctrl+F5 on the laptop.
-   On your phone, reopen https://vyro-live-2lvj.onrender.com/?v=18
-   Confirm version 18.0.
-4. Keep the existing environment variables, owner/preview passwords,
-   Cloudflare TURN credentials, VYRO_DB and 1 GB /data disk.
+   On your phone, reopen https://vyro-live-2lvj.onrender.com/?v=19
+   Confirm version 19.0.
+4. Keep existing environment variables, owner/preview passwords,
+   Cloudflare credentials, VYRO_DB and the existing /data disk.
    Never upload passwords, recovery codes, credentials or the database.
-5. Verify database ID, accounts, seller approvals, products, orders, stock
-   and reviews. Retain the previous ZIP and back up the database privately.
-   Migration adds demo payment references and two tables; old orders and
-   checkouts are preserved. Prior orders are imported as HISTORICAL DEMO
-   payment records, not proof of actual money collection.
+5. Verify database ID and existing orders, seller approvals, stock,
+   reviews and payout history. Additive migration creates support and
+   refund tables and an optional fictional tracking field.
+   After demo refunds are recorded, do NOT downgrade to old code with
+   the same database: older versions do not account for refunds.
+   Recovery requires a matching pre-upgrade backup or a forward fix.
+
+PHASE 19 — DEMO ORDER SUPPORT TEST
+- Buyer (phone): Orders > demo order #3 (Bluetooth Speaker, Rs 1,500,
+  Order placed) > Request order support > Cancellation request.
+  Choose Ordered by mistake, optionally enter a fictional note, submit.
+  Cancellation is allowed until dispatch; returns only after delivery;
+  disputes may be opened during any original delivery stage.
+- Seller (laptop): Orders > Sales, filter Open case. Open the Speaker
+  order and click Respond to request. Choose Agree to request or Disagree.
+  While a case is open, fulfillment is paused. The seller response is
+  recorded once; the platform owner makes the final decision.
+- Owner: /owner > Order support. Select that case, type a fictional decision
+  reason (e.g. "Demo cancellation approved"), then Approve demo refund.
+  Confirm. No real funds, shipping or return occurs. A rejection closes
+  the case and resumes fulfillment when relevant. One case per demo order.
+- Expected after refund of #3 if no other orders were placed:
+  original demo gross Rs 5,500 and original commission Rs 275;
+  demo refund Rs 1,500 and reversed commission Rs 75;
+  net demo sales Rs 4,000, net commission Rs 200, net seller earnings
+  Rs 3,800. Previously completed demo payout Rs 3,800 remains unchanged.
+  Seller awaiting delivery Rs 0, available Rs 0. Buyer Orders shows
+  Demo refunded and a reference; Payment history shows the refunded amount.
+- The owner can approve a full refund of one order line, not an arbitrary
+  partial amount. On a multi-item checkout, only the selected order line
+  is refunded; other lines remain unchanged. Original payment/checkout
+  records are immutable, and refunds are recorded separately. Period
+  reports attribute refund adjustments to the original sale date.
+- Delivered orders with an open case pause new and pending demo payouts
+  for that seller until the case is resolved. A delivered refund requires
+  enough unreserved delivered seller earnings; owner may reject a pending
+  payout to release the balance. If earlier completed payouts leave
+  insufficient earnings, refund is blocked and the case may stay open
+  for manual reconciliation. This version has no clawback, negative
+  balance or completed-payout reversal mechanism.
+- NO AUTOMATIC RESTOCK. Older orders lack reliable product IDs, and actual
+  return condition is not known. Seller may manually update the correct
+  listing stock after simulated inspection. Prior reviews are preserved
+  as historical purchase feedback, but refunded orders cannot be reviewed
+  or edited again. Gross sales and item counts remain historical; net
+  totals are displayed explicitly. New dispatch steps generate fictional
+  tracking references; no courier or real tracking API is connected.
+- New buyer/seller order updates cover cases, responses and decisions.
+  Owner audit log records decisions; transaction and payment CSV include
+  refund fields. The owner case list displays up to 250, open cases first.
+- Check video/audio between laptop and phone again. The existing
+  Cloudflare request and live.js have not changed; no streaming capacity
+  increase in this version. All local API and migration tests passed,
+  including actual V18 migration with a completed payout and concurrent
+  duplicate-refund tests. Node client/owner rendering checks passed.
+  Real browser/device/network tests remain necessary.
+- Real shipping, return authorization, payment refund and dispute handling
+  must be integrated separately with approved providers and business
+  procedures before public launch. This is only a private test.
 
 PHASE 18 — PAYMENT TEST
 - Owner: unlock the existing dashboard. Open Demo payments. Existing demo

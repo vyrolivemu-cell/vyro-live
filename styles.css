@@ -54,3 +54,9 @@
 .wallet-balance p{margin:5px 0}
 #requestPayout{align-self:flex-start}
 @media(max-width:520px){.finance-actions button{flex:1}.finance-record-head{align-items:flex-start}#requestPayout{width:100%}}
+
+/* Phase 19: order support and refund information */
+.case-panel{display:grid;gap:10px;min-width:0;padding:16px;border:1px solid rgba(157,132,240,.32);border-radius:14px;background:rgba(126,83,227,.07);margin:12px 0}
+.case-panel p{margin:0;overflow-wrap:anywhere}.case-panel .delivery-pill{justify-self:start}.case-note{white-space:pre-wrap;overflow-wrap:anywhere}
+.refund-summary{padding:10px 12px;border-left:3px solid #8663d9;line-height:1.6;overflow-wrap:anywhere}
+.case-panel textarea{width:100%}.case-panel .seller-owner-actions{flex-wrap:wrap}

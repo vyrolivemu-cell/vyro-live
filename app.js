@@ -2,7 +2,7 @@
 const $=id=>document.getElementById(id);
 const currency=new Intl.NumberFormat("en-MU",{minimumFractionDigits:2,maximumFractionDigits:2});
 const money=n=>"Rs "+currency.format(Number(n)/100);
-let paymentHistory=[],walletState=null,pendingPayout=null;
+let paymentHistory=[],walletState=null,pendingPayout=null,caseOrder=null;
 let sellerStats=null,stockProduct=null,reviewOrder=null,notificationState={items:[],unread:0},notificationRequest=null,detailVersion=0;
 let editedProduct=null,orderFilter="all",editPhoto="",editPhotoBusy=false,editPhotoVersion=0;
 const categories=["Electronics","Fashion","Beauty","Home & Living","Sports & Outdoors","Food & Grocery","Kids & Baby","Other"];
@@ -11,7 +11,7 @@ let cart=[],pendingCheckout=null,cartLoaded=false;
 let token="",me=null,products=[],myProducts=[],orders=[],filter="all",page="discover",photo="",photoBusy=false,photoVersion=0,pending=new Set();
 try{token=sessionStorage.getItem("vyro10-session")||""}catch{}
 function setToken(t){
- if(token!==t){paymentHistory=[];walletState=null;pendingPayout=null;status("payoutStatus","");try{sessionStorage.removeItem("vyro18-payout")}catch{};clearRecovery();activeShop=null;shopState=null;shopDirectory=[];categoryProducts=null;cart=[];pendingCheckout=null;cartLoaded=false;sellerStats=null;notificationState={items:[],unread:0};stockProduct=null;reviewOrder=null;try{sessionStorage.removeItem("vyro12-cart")}catch{}}
+ if(token!==t){caseOrder=null;if($("caseDialog").open)$("caseDialog").close();$("caseNote").value="";paymentHistory=[];walletState=null;pendingPayout=null;status("payoutStatus","");try{sessionStorage.removeItem("vyro18-payout")}catch{};clearRecovery();activeShop=null;shopState=null;shopDirectory=[];categoryProducts=null;cart=[];pendingCheckout=null;cartLoaded=false;sellerStats=null;notificationState={items:[],unread:0};stockProduct=null;reviewOrder=null;try{sessionStorage.removeItem("vyro12-cart")}catch{}}
  token=t;try{if(t)sessionStorage.setItem("vyro10-session",t);else sessionStorage.removeItem("vyro10-session")}catch{}
 }
 function restoreCart(){
@@ -190,11 +190,12 @@ function openEdit(p){
  $("editCategory").value=p.category||"Other";$("editDescription").value=p.description||"";$("editName").value=p.name;$("editPrice").value=(p.price/100).toFixed(2);$("editStock").value=p.stock;status("editStatus","");$("editDialog").showModal()
 }
 const deliverySteps=["placed","confirmed","packed","dispatched","delivered"];
-const deliveryNames={placed:"Order placed",confirmed:"Confirmed",packed:"Packed",dispatched:"Dispatched",delivered:"Delivered"};
+const deliveryNames={placed:"Order placed",confirmed:"Confirmed",packed:"Packed",dispatched:"Dispatched",delivered:"Delivered",refunded:"Demo refunded",case_opened:"Order support case opened",case_response:"Seller response received",case_refunded:"Demo refund recorded",case_rejected:"Order support case rejected"};
 function orderDate(n){return n?new Date(n*1000).toLocaleString("en-MU",{timeZone:"Indian/Mauritius",dateStyle:"medium",timeStyle:"short"}):"Date not recorded"}
 function totals(){
  const sales=orders.filter(o=>o.role==="Sale");const gross=sales.reduce((n,o)=>n+o.amount,0),fee=sales.reduce((n,o)=>n+o.commission,0);
- $("saleTotal").textContent=money(gross);$("ordersGross").textContent=money(gross);$("ordersShare").textContent=money(gross-fee);$("ordersCommission").textContent=money(fee)
+ $("saleTotal").textContent=money(gross);$("ordersGross").textContent=money(gross);$("ordersShare").textContent=money(gross-fee);$("ordersCommission").textContent=money(fee);
+ const refunds=sales.filter(o=>o.case?.state==="refunded"),amount=refunds.reduce((n,o)=>n+o.amount,0),commission=refunds.reduce((n,o)=>n+o.commission,0);$("orderRefundSummary").textContent="Demo refunds: "+money(amount)+" · Net sales: "+money(gross-amount)+" · Net seller share: "+money(gross-fee-amount+commission)+" · Net VYRO commission: "+money(fee-commission)
 }
 async function loadOrders(){
  if(!me){$("orderList").replaceChildren(empty("Sign in to view your transactions."));return}
@@ -203,7 +204,7 @@ async function loadOrders(){
 function renderOrders(){
  const q=$("orderQuery").value.trim().toLowerCase(),state=$("orderStatusFilter").value;
  const filtered=orders.filter(o=>(orderFilter==="all"||o.role===orderFilter)&&
- (state==="all"||(state==="outstanding"?o.delivery_status!=="delivered":o.delivery_status===state))&&
+ (state==="all"||(state==="cases"?o.case?.state==="open":state==="outstanding"?deliverySteps.slice(0,-1).includes(o.delivery_status):o.delivery_status===state))&&
  [o.product,o.id,o.checkout_id,o.demo_payment_ref,o.shop].some(v=>String(v??"").toLowerCase().includes(q)));
  $("orderList").replaceChildren(...(filtered.length?filtered.map(o=>{
  const line=node("div","order"),left=node("div"),right=node("div","amount",money(o.amount));
@@ -212,12 +213,14 @@ function renderOrders(){
  const detail=node("div","order-detail");
  detail.append(node("span","delivery-pill",deliveryNames[o.delivery_status]||"Order placed"),node("p","muted","Shop: "+o.shop+" · "+orderDate(o.created_at)));
  if(o.checkout_id)detail.append(node("p","muted","Checkout "+o.checkout_id));
+ if(o.demo_tracking)detail.append(node("p","payment-reference","Fictional tracking: "+o.demo_tracking));
  if(o.demo_payment_ref)detail.append(node("p","payment-reference","Demo payment: "+o.demo_payment_ref));
  if(o.demo_recipient)detail.append(node("p","demo-address","Fictional delivery: "+o.demo_recipient+" · "+o.demo_address+" · "+o.demo_area));
  const progress=node("ol","delivery-progress");const current=deliverySteps.indexOf(o.delivery_status);
- deliverySteps.forEach((step,i)=>{const item=node("li",i<=current?"reached":"",deliveryNames[step]);if(i===current)item.setAttribute("aria-current","step");progress.append(item)});detail.append(progress);
+ deliverySteps.forEach((step,i)=>{const item=node("li",i<=current?"reached":"",deliveryNames[step]);if(i===current)item.setAttribute("aria-current","step");progress.append(item)});if(current>=0)detail.append(progress);
  if(o.history?.length){const history=node("details","order-history");history.append(node("summary","","Status history"));for(const event of o.history)history.append(node("p","muted",(deliveryNames[event.status]||event.status)+" · "+orderDate(event.created_at)));detail.append(history)}
- if(o.role==="Sale"&&current>=0&&current<deliverySteps.length-1){
+ renderCase(o,detail);
+ if(o.role==="Sale"&&o.case?.state!=="open"&&current>=0&&current<deliverySteps.length-1){
  const next=deliverySteps[current+1];detail.append(button("Mark "+deliveryNames[next].toLowerCase(),"primary",()=>task("status"+o.id,async()=>{
  if(!confirm("Update demo order #"+o.id+" to "+deliveryNames[next]+"?"))throw Error("No changes made.");
  await api("order/status",{id:o.id,status:next});await Promise.all([loadOrders(),loadSellerDashboard().catch(()=>{})])
@@ -228,6 +231,46 @@ function renderOrders(){
  detail.append(button(o.review_rating?"Edit review":"Write a review","secondary",()=>openReview(o)));
  }
  line.append(left,right);const wrapper=node("article","order-card");wrapper.id="order-"+o.id;wrapper.append(line,detail);return wrapper}):[empty(me?"No matching transactions.":"Sign in to view your transactions.")]))
+}
+const caseNames={cancellation:"Cancellation request",return:"Return request",dispute:"Order dispute"};
+const caseReasons={cancellation:["Changed mind","Ordered by mistake","Other demo reason"],return:["Item not as described","Item damaged","Changed mind","Other demo reason"],dispute:["Delivery issue","Item not as described","Other demo reason"]};
+function renderCase(o,detail){
+ const c=o.case;
+ if(!c){
+ if(o.role==="Purchase"&&deliverySteps.includes(o.delivery_status))detail.append(button("Request order support","secondary",()=>openCase(o)));
+ return
+ }
+ const panel=node("div","case-panel");
+ panel.append(node("strong","",caseNames[c.kind]||"Order support"),node("span","delivery-pill",c.state==="open"?"Awaiting owner decision":c.state==="refunded"?"Refund recorded (demo)":"Request rejected"),node("p","muted",c.reason+" · "+orderDate(c.created_at)));
+ if(c.note)panel.append(node("p","case-note",c.note));
+ if(c.seller_response)panel.append(node("p","",c.seller_response==="accept"?"Seller agrees to request":"Seller disagrees — owner review"),node("p","case-note",c.seller_note||""));
+ if(c.state==="open"){
+ panel.append(node("p","muted","Delivery changes are paused until the owner decides."));
+ if(o.role==="Sale"&&!c.seller_response)panel.append(button("Respond to request","primary",()=>openCase(o)));
+ }
+ if(c.decision_note)panel.append(node("p","case-note","Owner decision: "+c.decision_note));
+ if(c.state==="refunded")panel.append(node("p","rating-line","Simulated refund: "+money(c.refund_amount)),node("p","muted","Commission reversed: "+money(c.reversed_commission)),node("p","payment-reference","Refund: "+c.refund_ref),node("p","muted","No money transferred. Stock is not automatically restored."));
+ detail.append(panel)
+}
+function caseOptions(sel,items){sel.replaceChildren(...items.map(([value,label])=>{const op=node("option","",label);op.value=value;return op}));sel.value=items[0]?.[0]||""}
+function updateCaseReasons(){caseOptions($("caseReason"),(caseReasons[$("caseKind").value]||[]).map(x=>[x,x]))}
+function openCase(o){
+ caseOrder=o;const seller=o.role==="Sale";
+ $("caseTitle").textContent=seller?"Respond to support request":"Request order support";
+ $("caseProduct").textContent=o.product+" · Demo order #"+o.id+" · "+money(o.amount);
+ $("caseKindLabel").hidden=seller;$("caseReasonLabel").hidden=seller;$("caseReason").disabled=seller;$("caseKind").disabled=seller;$("caseResponseLabel").hidden=!seller;$("caseResponse").disabled=!seller;
+ if(!seller){const kinds=o.delivery_status==="delivered"?["return","dispute"]:o.delivery_status==="dispatched"?["dispute"]:["cancellation","dispute"];caseOptions($("caseKind"),kinds.map(k=>[k,caseNames[k]]));updateCaseReasons()}
+ else $("caseResponse").value="accept";
+ $("caseNote").value="";status("caseFormStatus","");$("caseSubmit").textContent=seller?"Send response":"Submit case";$("caseDialog").showModal()
+}
+async function submitCase(){
+ if(!caseOrder||!me)return;const o=caseOrder;
+ const body={id:o.id,note:$("caseNote").value,demo_only:true};
+ const seller=o.role==="Sale";
+ if(seller)body.response=$("caseResponse").value;else{body.kind=$("caseKind").value;body.reason=$("caseReason").value}
+ if(await task("order-case",async()=>{await api(seller?"order/case-response":"order/case",body);await Promise.all([loadOrders(),loadNotifications().catch(()=>{}),loadSellerDashboard().catch(()=>{})])},"caseFormStatus","Recorded.")){
+ $("caseDialog").close();caseOrder=null;$("caseNote").value="";notice(seller?"Demo response recorded.":"Demo support request submitted.")
+ }
 }
 function showDetails(p){
  const body=$("detailBody");body.replaceChildren(media(p),node("div","category-tag",p.category),node("h2","",p.name),node("p","shop",p.shop),node("div","price",money(p.price)),node("p","muted",p.stock+" available"),node("p","detail-description",p.description||"No description provided."));
@@ -325,6 +368,7 @@ function renderPayments(){
  const item=node("article","finance-record"),head=node("div","finance-record-head");
  head.append(node("strong","",money(p.amount)),node("span","finance-status "+(p.status==="simulated_success"?"success":"unsuccessful"),paymentNames[p.status]||p.status));
  item.append(head,node("p","payment-reference",p.ref),node("p","muted",orderDate(p.created_at)+" · "+(p.origin==="historical_demo"?"Imported demo order history":"Simulated payment attempt")),node("p","muted",p.order_count+" order line(s) · No money collected"));
+ if(p.refunded_amount)item.append(node("p","rating-line","Demo refunded: "+money(p.refunded_amount)+" · Net: "+money(p.amount-p.refunded_amount)));
  if(p.checkout_id)item.append(node("p","muted","Checkout "+p.checkout_id));
  target.append(item)
  }
@@ -337,7 +381,9 @@ function renderWallet(){
  const w=walletState;
  $("walletAvailable").textContent=money(w?.available||0);$("walletEarned").textContent=money(w?.earned||0);
  $("walletDelivery").textContent=money(w?.awaiting_delivery||0);$("walletReserved").textContent=money(w?.reserved||0);$("walletCompleted").textContent=money(w?.completed||0);
- const btn=$("requestPayout");btn.disabled=!me||pending.has("payout")||(!pendingPayout&&(!w||w.available<=0||w.reserved>0));
+ $("walletRefundSummary").textContent="Seller earnings reversed by demo refunds: "+money(w?.refunded_share||0);
+ $("walletAvailableLabel").textContent=w?.payout_hold?"Unreserved earnings (payout on hold)":"Available for demo payout";$("walletHold").hidden=!w?.payout_hold;$("walletHold").textContent=w?.payout_hold?"Demo payout paused: resolve open delivered-order support cases first.":"";
+ const btn=$("requestPayout");btn.disabled=!me||pending.has("payout")||(!pendingPayout&&!!w?.payout_hold)||(!pendingPayout&&(!w||w.available<=0||w.reserved>0));
  btn.textContent=pendingPayout?"Retry same demo payout request":"Request demo payout";
  const list=$("payoutList");list.replaceChildren();
  if(!w?.history?.length){list.append(empty("No demo payout history yet."));return}
@@ -402,12 +448,13 @@ function ratingText(avg,count){return count?"★ "+Number(avg).toFixed(1)+" / 5 
 function renderSellerDashboard(){
  if(!sellerStats){
  for(const id of ["sellerGross","sellerShare","sellerCommission"])$(id).textContent=money(0);
- $("sellerUnits").textContent="0 / 0";$("fulfillmentSummary").replaceChildren();$("topSellerItems").replaceChildren();$("sellerRating").textContent="";$("inventoryAlert").textContent="";return
+ $("sellerRefundSummary").textContent="";$("sellerUnits").textContent="0 / 0";$("fulfillmentSummary").replaceChildren();$("topSellerItems").replaceChildren();$("sellerRating").textContent="";$("inventoryAlert").textContent="";return
  }
  const d=sellerStats.periods[$("salesPeriod").value]||sellerStats.periods.all;
  $("sellerGross").textContent=money(d.gross);$("sellerShare").textContent=money(d.share);$("sellerCommission").textContent=money(d.commission);
+ $("sellerRefundSummary").textContent="Demo refunds: "+money(d.refunds||0)+" · Net sales: "+money(d.net_gross??d.gross)+" · Net earnings: "+money(d.net_share??d.share)+" · Net VYRO commission: "+money(d.net_commission??d.commission)+" (by original sale date)";
  $("sellerUnits").textContent=d.orders+" / "+d.units;
- $("fulfillmentSummary").replaceChildren(...deliverySteps.map(step=>{
+ $("fulfillmentSummary").replaceChildren(...[...deliverySteps,"refunded"].map(step=>{
  const row=node("div","fulfillment-row");row.append(node("span","",deliveryNames[step]),node("strong","",String(sellerStats.fulfillment[step]||0)));return row
  }));
  const items=$("topSellerItems");items.replaceChildren();
@@ -481,6 +528,8 @@ async function loadNotifications(){
  finally{if(notificationRequest===request)notificationRequest=null}
 }
 function bind(){
+ $("caseKind").onchange=updateCaseReasons;$("caseClose").onclick=()=>{$("caseDialog").close();caseOrder=null;$("caseNote").value=""};
+ $("caseForm").onsubmit=e=>{e.preventDefault();submitCase()};
  $("paymentFilter").onchange=renderPayments;
  $("refreshPayments").onclick=()=>task("payment-refresh",loadPayments,"globalStatus","Demo payments refreshed.");
  $("refreshWallet").onclick=()=>task("wallet-refresh",loadWallet,"globalStatus","Demo balances refreshed.");

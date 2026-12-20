@@ -10,7 +10,7 @@ function label(text,cls=""){return el("span","pill "+cls,text)}
 function msg(text,error=false){const e=$("ownerNotice");e.textContent=text;e.classList.toggle("error",error);e.hidden=!text}
 function showGate(message=""){
  ownerToken="";snapshot=null;
- for(const id of ["ownerOrders","ownerUsers","ownerListings","ownerBroadcasts","ownerAudit","ownerReviews","ownerApplications","ownerPayments","ownerPayouts"])$(id).replaceChildren();
+ for(const id of ["ownerOrders","ownerUsers","ownerListings","ownerBroadcasts","ownerAudit","ownerReviews","ownerApplications","ownerPayments","ownerPayouts","ownerCases"])$(id).replaceChildren();
  $("ownerDashboard").hidden=true;$("ownerLogout").hidden=true;$("ownerGate").hidden=false;$("ownerPassword").value="";
  if(message)msg(message,true);else msg("")
 }
@@ -55,9 +55,9 @@ function renderOrders(){
  if(!snapshot)return;
  const q=$("orderSearch").value.trim().toLowerCase();
  const rows=snapshot.orders.filter(o=>[o.product,o.id,o.buyer,o.seller].some(x=>String(x).toLowerCase().includes(q))).map(o=>[
- "#"+o.id,date(o.created_at),longText(o.product+" × "+(o.quantity||1)),"#"+o.buyer,"#"+o.seller,money(o.amount),money(o.commission),money(o.amount-o.commission),label(({placed:"Placed",confirmed:"Confirmed",packed:"Packed",dispatched:"Dispatched",delivered:"Delivered"})[o.delivery_status]||"Placed","amber")
+ "#"+o.id,date(o.created_at),longText(o.product+" × "+(o.quantity||1)),"#"+o.buyer,"#"+o.seller,money(o.amount),money(o.commission),money(o.amount-o.commission),label(({placed:"Placed",confirmed:"Confirmed",packed:"Packed",dispatched:"Dispatched",delivered:"Delivered",refunded:"Demo refunded"})[o.delivery_status]||"Placed","amber")
  ]);
- table("ownerOrders",["Order","Date (MU)","Product","Buyer ID","Seller ID","Gross","Commission","Seller share","Delivery (demo)"],rows,"No matching demo orders.")
+ table("ownerOrders",["Order","Date (MU)","Product","Buyer ID","Seller ID","Original gross","Original commission","Original seller share","Delivery (demo)"],rows,"No matching demo orders.")
 }
 const demoPaymentNames={simulated_success:"Successful demo",simulated_declined:"Declined demo",simulated_cancelled:"Cancelled demo"};
 const demoPayoutNames={requested:"Requested",simulated_completed:"Completed demo",rejected:"Rejected"};
@@ -65,8 +65,8 @@ function renderPayments(){
  if(!snapshot)return;
  const q=$("paymentSearch").value.trim().toLowerCase();
  const rows=(snapshot.payments||[]).filter(p=>[p.ref,p.buyer,p.status,p.checkout_id,demoPaymentNames[p.status]].some(v=>String(v??"").toLowerCase().includes(q))).map(p=>[
- longText(p.ref),date(p.created_at),"#"+p.buyer,label(demoPaymentNames[p.status]||p.status,p.status==="simulated_success"?"green":"amber"),p.origin==="historical_demo"?"Imported history":"Demo attempt",money(p.amount),money(p.commission),number(p.order_count),longText(p.checkout_id||"—")]);
- table("ownerPayments",["Reference","Time (MU)","Buyer","Status","Source","Attempted amount","Commission","Orders","Checkout"],rows,"No matching demo payments.")
+ longText(p.ref),date(p.created_at),"#"+p.buyer,label(demoPaymentNames[p.status]||p.status,p.status==="simulated_success"?"green":"amber"),p.origin==="historical_demo"?"Imported history":"Demo attempt",money(p.amount),money(p.commission),number(p.order_count),money(p.refunded_amount),longText(p.checkout_id||"—")]);
+ table("ownerPayments",["Reference","Time (MU)","Buyer","Status","Source","Attempted amount","Commission","Orders","Demo refunded","Checkout"],rows,"No matching demo payments.")
 }
 function renderPayouts(){
  if(!snapshot)return;
@@ -80,6 +80,34 @@ function renderPayouts(){
  return [longText(p.ref),longText(p.shop+" (#"+p.seller+")"),date(p.created_at),money(p.amount),label(demoPayoutNames[p.status]||p.status,p.status==="simulated_completed"?"green":"amber"),date(p.decided_at),actions]
  });
  table("ownerPayouts",["Reference","Shop","Requested (MU)","Amount","Status","Decided","Action"],rows,"No matching demo payout requests.")
+}
+function renderCases(){
+ if(!snapshot)return;
+ const q=$("caseSearch").value.trim().toLowerCase(),target=$("ownerCases");
+ target.replaceChildren();
+ const cases=(snapshot.cases||[]).filter(c=>[c.order_id,c.product,c.shop,c.state,c.kind,c.reason].some(v=>String(v??"").toLowerCase().includes(q)));
+ if(!cases.length){target.append(el("div","empty","No matching demo support cases."));return}
+ for(const c of cases){
+ const card=el("article","case-panel"),head=el("div","finance-record-head");
+ head.append(el("strong","",c.product+" · Order #"+c.order_id),label(c.state==="open"?"Open":c.state==="refunded"?"Refunded demo":"Rejected",c.state==="refunded"?"green":"amber"));
+ card.append(head,el("p","muted",c.shop+" · Buyer #"+c.buyer+" · Seller #"+c.seller+" · "+date(c.created_at)),el("p","",c.kind+" · "+c.reason+" · "+money(c.amount)),el("p","muted","Original delivery: "+c.original_status));
+ if(c.note)card.append(el("p","case-note","Buyer note: "+c.note));
+ card.append(el("p","",c.seller_response?"Seller: "+(c.seller_response==="accept"?"Agrees":"Disagrees"):"Seller has not responded"));
+ if(c.seller_note)card.append(el("p","case-note",c.seller_note));
+ if(c.state==="open"){
+ if(c.available!==null&&c.available!==undefined){card.append(el("p","muted","Unreserved delivered demo earnings: "+money(c.available)+" · Seller share to reverse: "+money(c.amount-c.commission)));if(c.available<c.amount-c.commission)card.append(el("p","notice","Refund blocked by insufficient unreserved delivered earnings. Review pending or completed payouts."))}
+ const decision=el("textarea");decision.rows=2;decision.maxLength=400;decision.placeholder="Owner decision reason (fictional only)";decision.setAttribute("aria-label","Owner decision reason for order "+c.order_id);card.append(decision);
+ const actions=el("div","seller-owner-actions");
+ const decide=what=>{const note=decision.value.trim();if(!note){msg("Enter a decision reason first.",true);decision.focus();return}
+ moderation("case",{id:c.order_id,action:what,note,demo_only:true},what==="refund"?"Record a full demo refund of "+money(c.amount)+" and reverse "+money(c.commission)+" of commission? Confirm any required simulated return or delivery resolution. No actual transfer or stock adjustment.":"Reject this demo request and allow delivery to resume if applicable?","Demo case decision recorded.")};
+ const refund=action("Approve demo refund",false,()=>decide("refund"));refund.disabled=c.available!==null&&c.available!==undefined&&c.available<c.amount-c.commission;
+ actions.append(refund,action("Reject request",true,()=>decide("reject")));card.append(actions)
+ }else{
+ card.append(el("p","case-note","Decision: "+(c.decision_note||"")),el("p","muted",date(c.decided_at)));
+ if(c.refund_ref)card.append(el("p","payment-reference",c.refund_ref+" · Refunded "+money(c.refund_amount)+" · Commission reversed "+money(c.reversed_commission)))
+ }
+ target.append(card)
+ }
 }
 function renderUsers(){
  if(!snapshot)return;
@@ -147,7 +175,10 @@ function render(){
  txt("paymentCheck",pm.gross===m.gross&&pm.commission===m.commission?"Matches":"Check discrepancy");
  txt("payoutAvailable",money(po.available));txt("payoutAwaiting",money(po.awaiting_delivery));txt("payoutReserved",money(po.reserved));txt("payoutCompleted",money(po.completed));txt("pendingPayoutCount",number(po.pending));
  }
- renderPayments();renderPayouts();txt("pendingSellers",number(m.pending_sellers));renderApplications();renderOrders();renderUsers();renderListings();renderBroadcasts();renderReviews();renderAudit();
+ const rt=snapshot.refundTotals||{};
+ txt("pendingCases",number(rt.open));txt("caseRefundAmount",money(rt.amount));txt("caseRefundFee",money(rt.commission));txt("caseNetGross",money(rt.net_gross??m.gross));txt("caseNetFee",money(rt.net_commission??m.commission));txt("caseNetShare","Net seller earnings: "+money(rt.net_share??m.seller_share)+" · "+number(rt.count)+" full demo refund(s)");
+ txt("ownerNetSummary","Refunds: "+money(rt.amount)+" · Net sales: "+money(rt.net_gross??m.gross)+" · Net VYRO commission: "+money(rt.net_commission??m.commission));
+ renderCases();renderPayments();renderPayouts();txt("pendingSellers",number(m.pending_sellers));renderApplications();renderOrders();renderUsers();renderListings();renderBroadcasts();renderReviews();renderAudit();
 }
 async function refresh(){snapshot=await api("overview");render()}
 async function unlock(){
@@ -174,7 +205,7 @@ document.addEventListener("DOMContentLoaded",async()=>{
  $("ownerLogin").onsubmit=e=>{e.preventDefault();unlock()};
  $("ownerLogout").onclick=()=>run(async()=>{try{await api("logout",{})}finally{showGate()}},"Owner dashboard locked.");
  $("reloadOwner").onclick=()=>run(refresh,"Dashboard refreshed.");
- $("downloadCsv").onclick=()=>csvExport(false);$("downloadPayments").onclick=()=>csvExport(true);$("paymentSearch").oninput=renderPayments;$("payoutSearch").oninput=renderPayouts;
+ $("downloadCsv").onclick=()=>csvExport(false);$("downloadPayments").onclick=()=>csvExport(true);$("paymentSearch").oninput=renderPayments;$("payoutSearch").oninput=renderPayouts;$("caseSearch").oninput=renderCases;
  $("orderSearch").oninput=renderOrders;$("userSearch").oninput=renderUsers;$("listingSearch").oninput=renderListings;$("sellerSearch").oninput=renderApplications;
  document.querySelectorAll("[data-section]").forEach(b=>b.onclick=()=>switchTab(b.dataset.section));
  try{const result=await api("status");$("ownerSetup").hidden=result.configured;$("ownerLoginButton").disabled=!result.configured}

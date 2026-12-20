@@ -1,4 +1,4 @@
-"""VYRO LIVE 18.0 — password-protected single-instance test service."""
+"""VYRO LIVE 19.0 — password-protected single-instance test service."""
 import csv, io, base64, hashlib, hmac, json, os, secrets, sqlite3, threading, time
 from contextlib import contextmanager
 from pathlib import Path
@@ -149,6 +149,26 @@ with db() as c:
         if row["checkout_id"]:
             c.execute("UPDATE orders SET demo_payment_ref=? WHERE buyer=? AND checkout_id=? AND demo_payment_ref IS NULL",(ref,row["buyer"],row["checkout_id"]))
         else: c.execute("UPDATE orders SET demo_payment_ref=? WHERE id=?",(ref,row["first_id"]))
+    # Phase 19: additive migration, never infer historical tracking information.
+    if "demo_tracking" not in [r["name"] for r in c.execute("PRAGMA table_info(orders)")]:
+        c.execute("ALTER TABLE orders ADD COLUMN demo_tracking TEXT")
+    c.execute("""CREATE TABLE IF NOT EXISTS order_cases(
+        order_id INTEGER PRIMARY KEY REFERENCES orders(id),
+        kind TEXT NOT NULL CHECK(kind IN ('cancellation','return','dispute')),
+        reason TEXT NOT NULL, note TEXT NOT NULL,
+        original_status TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('open','refunded','rejected')),
+        seller_response TEXT CHECK(seller_response IN ('accept','disagree')),
+        seller_note TEXT, responded_at INTEGER,
+        created_at INTEGER NOT NULL, decided_at INTEGER, decision_note TEXT)""")
+    c.execute("""CREATE TABLE IF NOT EXISTS demo_refunds(
+        order_id INTEGER PRIMARY KEY REFERENCES orders(id),
+        ref TEXT NOT NULL UNIQUE, payment_ref TEXT NOT NULL REFERENCES demo_payments(ref),
+        amount INTEGER NOT NULL CHECK(amount>0),
+        commission INTEGER NOT NULL CHECK(commission>=0 AND commission<=amount),
+        created_at INTEGER NOT NULL)""")
+    c.execute("CREATE INDEX IF NOT EXISTS refund_payment ON demo_refunds(payment_ref)")
+    c.execute("CREATE INDEX IF NOT EXISTS case_state ON order_cases(state)")
     c.execute("DELETE FROM sessions WHERE expires<=?", (int(time.time()),))
 
 class Problem(Exception):
@@ -482,6 +502,12 @@ def seller_dashboard(c, uid, now):
         if days is not None: clause+=" AND created_at>=?"; args.append(now-days*86400)
         sums=dict(c.execute("SELECT COUNT(*) AS orders, COALESCE(SUM(amount),0) AS gross, COALESCE(SUM(commission),0) AS commission, COALESCE(SUM(quantity),0) AS units FROM orders WHERE "+clause,args).fetchone())
         sums["share"]=sums["gross"]-sums["commission"]
+        # Period reports attribute refunds to the original sale date.
+        adjustments=dict(c.execute("SELECT COALESCE(SUM(r.amount),0) AS refunds,COALESCE(SUM(r.commission),0) AS reversed_commission FROM demo_refunds r WHERE r.order_id IN (SELECT id FROM orders WHERE "+clause+")",args).fetchone())
+        sums.update(adjustments)
+        sums["net_gross"]=sums["gross"]-sums["refunds"]
+        sums["net_commission"]=sums["commission"]-sums["reversed_commission"]
+        sums["net_share"]=sums["net_gross"]-sums["net_commission"]
         sums["items"]=[dict(r) for r in c.execute("SELECT product AS name,SUM(quantity) AS units,SUM(amount) AS gross FROM orders WHERE "+clause+" GROUP BY product ORDER BY units DESC,gross DESC,product LIMIT 5",args)]
         result[period]=sums
     fulfillment={r["delivery_status"]:r["n"] for r in c.execute("SELECT delivery_status,COUNT(*) AS n FROM orders WHERE seller=? GROUP BY delivery_status",(uid,))}
@@ -505,18 +531,34 @@ def demo_ref(prefix):
 
 def demo_payment_history(c, uid):
     return [dict(r) for r in c.execute("""SELECT p.ref,p.status,p.origin,p.checkout_id,p.amount,p.commission,p.created_at,
-        (SELECT COUNT(*) FROM orders WHERE demo_payment_ref=p.ref) AS order_count
+        (SELECT COUNT(*) FROM orders WHERE demo_payment_ref=p.ref) AS order_count,
+        (SELECT COALESCE(SUM(amount),0) FROM demo_refunds WHERE payment_ref=p.ref) AS refunded_amount
         FROM demo_payments p WHERE p.buyer=? ORDER BY p.created_at DESC,p.rowid DESC LIMIT 100""",(uid,))]
+
+CASE_REASONS={
+    "cancellation":("Changed mind","Ordered by mistake","Other demo reason"),
+    "return":("Item not as described","Item damaged","Changed mind","Other demo reason"),
+    "dispute":("Delivery issue","Item not as described","Other demo reason")
+}
+def case_for_order(c, oid):
+    row=c.execute("""SELECT a.*,r.ref AS refund_ref,r.amount AS refund_amount,r.commission AS reversed_commission
+        FROM order_cases a LEFT JOIN demo_refunds r ON r.order_id=a.order_id WHERE a.order_id=?""",(oid,)).fetchone()
+    return dict(row) if row else None
+
+def case_payout_hold(c, uid):
+    return c.execute("""SELECT COUNT(*) FROM order_cases a JOIN orders o ON o.id=a.order_id
+        WHERE o.seller=? AND a.state='open' AND o.delivery_status='delivered'""",(uid,)).fetchone()[0]
 
 def demo_wallet(c, uid):
     sales=dict(c.execute("""SELECT COALESCE(SUM(o.amount-o.commission),0) AS earned,
         COALESCE(SUM(CASE WHEN o.delivery_status='delivered' THEN o.amount-o.commission ELSE 0 END),0) AS delivered
         FROM orders o JOIN demo_payments p ON p.ref=o.demo_payment_ref
-        WHERE o.seller=? AND p.status='simulated_success'""",(uid,)).fetchone())
+        WHERE o.seller=? AND p.status='simulated_success' AND NOT EXISTS(SELECT 1 FROM demo_refunds r WHERE r.order_id=o.id)""",(uid,)).fetchone())
     payout=dict(c.execute("""SELECT COALESCE(SUM(CASE WHEN status='requested' THEN amount ELSE 0 END),0) AS reserved,
         COALESCE(SUM(CASE WHEN status='simulated_completed' THEN amount ELSE 0 END),0) AS completed
         FROM demo_payouts WHERE seller=?""",(uid,)).fetchone())
-    return {**sales,**payout,"awaiting_delivery":sales["earned"]-sales["delivered"],
+    reversed_share=c.execute("SELECT COALESCE(SUM(r.amount-r.commission),0) FROM demo_refunds r JOIN orders o ON o.id=r.order_id WHERE o.seller=?",(uid,)).fetchone()[0]
+    return {**sales,**payout,"refunded_share":reversed_share,"payout_hold":case_payout_hold(c,uid),"awaiting_delivery":sales["earned"]-sales["delivered"],
             "available":sales["delivered"]-payout["reserved"]-payout["completed"],
             "history":[dict(r) for r in c.execute("SELECT ref,amount,status,created_at,decided_at FROM demo_payouts WHERE seller=? ORDER BY created_at DESC,rowid DESC LIMIT 100",(uid,))]}
 
@@ -636,6 +678,7 @@ def route(path, post, d, session):
                 require(prior["amount"]==amount,"Payout request key already used with another amount",409)
                 return dict(prior)
             wallet=demo_wallet(c,uid)
+            require(not wallet["payout_hold"],"Resolve open delivered-order cases before requesting a demo payout",409)
             require(wallet["reserved"]==0,"A demo payout request is already pending",409)
             require(amount<=wallet["available"],"Amount exceeds available delivered demo earnings",409)
             ref=demo_ref("P-D-")
@@ -805,7 +848,8 @@ def route(path, post, d, session):
             c.execute("INSERT INTO checkouts(uid,request_key,fingerprint,receipt) VALUES(?,?,?,?)",(uid,key,fingerprint,json.dumps(result)))
             return result
         if path=="/api/orders" and not post:
-            rows=[dict(r) for r in c.execute("""SELECT o.id,o.product,o.amount,o.commission,o.created_at,o.delivery_status,o.updated_at,o.quantity,o.unit_price,o.checkout_id,o.demo_recipient,o.demo_address,o.demo_area,o.demo_payment_ref,
+            c.execute("BEGIN")
+            rows=[dict(r) for r in c.execute("""SELECT o.id,o.product,o.amount,o.commission,o.created_at,o.delivery_status,o.updated_at,o.quantity,o.unit_price,o.checkout_id,o.demo_recipient,o.demo_address,o.demo_area,o.demo_payment_ref,o.demo_tracking,
                 CASE WHEN o.seller=? THEN 'Sale' ELSE 'Purchase' END AS role,
                 COALESCE(pr.shop,'Seller '||o.seller) AS shop,
                 r.rating AS review_rating,r.comment AS review_comment,r.hidden AS review_hidden
@@ -814,7 +858,41 @@ def route(path, post, d, session):
                 WHERE o.buyer=? OR o.seller=? ORDER BY o.id DESC""",(uid,uid,uid,uid))]
             for row in rows:
                 row["history"]=[dict(r) for r in c.execute("SELECT status,created_at FROM order_events WHERE order_id=? ORDER BY id",(row["id"],))]
+                row["case"]=case_for_order(c,row["id"])
             return rows
+        if path=="/api/order/case" and post:
+            oid=d.get("id"); kind=d.get("kind"); reason=d.get("reason")
+            require(type(oid)==int and isinstance(kind,str) and kind in CASE_REASONS and isinstance(reason,str) and reason in CASE_REASONS[kind] and d.get("demo_only") is True,"Choose a valid simulated order issue")
+            note=clean(d.get("note",""),400,0)
+            c.execute("BEGIN IMMEDIATE")
+            require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0",(uid,)).fetchone(),"Account unavailable",403)
+            order=c.execute("SELECT * FROM orders WHERE id=? AND buyer=?",(oid,uid)).fetchone()
+            require(order,"Purchase not found",404)
+            prior=case_for_order(c,oid)
+            if prior:
+                require(prior["kind"]==kind and prior["reason"]==reason and prior["note"]==note,"A case already exists for this order. One case per demo order.",409)
+                return prior
+            allowed={"cancellation":("placed","confirmed","packed"),"return":("delivered",),"dispute":("placed","confirmed","packed","dispatched","delivered")}
+            require(order["delivery_status"] in allowed[kind],"This case type is not available for the current order status",409)
+            c.execute("INSERT INTO order_cases(order_id,kind,reason,note,original_status,state,created_at) VALUES(?,?,?,?,?,'open',?)",(oid,kind,reason,note,order["delivery_status"],now))
+            notify_order(c,order["seller"],oid,"case_opened",now)
+            return case_for_order(c,oid)
+        if path=="/api/order/case-response" and post:
+            oid=d.get("id"); response=d.get("response")
+            require(type(oid)==int and response in ("accept","disagree") and d.get("demo_only") is True,"Choose a demo seller response")
+            note=clean(d.get("note",""),400,0)
+            c.execute("BEGIN IMMEDIATE")
+            require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0",(uid,)).fetchone(),"Account unavailable",403)
+            order=c.execute("SELECT * FROM orders WHERE id=? AND seller=?",(oid,uid)).fetchone()
+            require(order,"Sale not found",404)
+            prior=case_for_order(c,oid)
+            require(prior and prior["state"]=="open","No open case for this order",409)
+            if prior["seller_response"]:
+                require(prior["seller_response"]==response and prior["seller_note"]==note,"Seller response already recorded",409)
+                return prior
+            c.execute("UPDATE order_cases SET seller_response=?,seller_note=?,responded_at=? WHERE order_id=?",(response,note,now,oid))
+            notify_order(c,order["buyer"],oid,"case_response",now)
+            return case_for_order(c,oid)
         if path=="/api/order/status" and post:
             oid=d.get("id"); target=d.get("status")
             require(type(oid)==int and isinstance(target,str),"Invalid order")
@@ -824,7 +902,9 @@ def route(path, post, d, session):
             order=c.execute("SELECT * FROM orders WHERE id=? AND seller=?",(oid,uid)).fetchone()
             require(order,"Sale not found",404)
             require(transitions.get(order["delivery_status"])==target,"Refresh Orders. Follow the next delivery step.",409)
-            c.execute("UPDATE orders SET delivery_status=?,updated_at=? WHERE id=?",(target,now,oid))
+            require(not c.execute("SELECT 1 FROM order_cases WHERE order_id=? AND state='open'",(oid,)).fetchone(),"Delivery is paused during the open demo case",409)
+            tracking=demo_ref("TRACK-D-") if target=="dispatched" else order["demo_tracking"]
+            c.execute("UPDATE orders SET delivery_status=?,updated_at=?,demo_tracking=? WHERE id=?",(target,now,tracking,oid))
             c.execute("INSERT INTO order_events(order_id,status,created_at) VALUES(?,?,?)",(oid,target,now))
             notify_order(c,order["buyer"],oid,target,now)
             return {"ok":True}
@@ -895,13 +975,31 @@ def owner_overview():
         listings=[dict(r) for r in c.execute("""SELECT p.id,p.name,p.price,p.stock,p.hidden,p.paused,p.revision,p.category,p.description,p.uid AS seller,u.suspended,u.seller_status,
             COALESCE(pr.shop,'Seller '||p.uid) AS shop FROM products p JOIN users u ON u.id=p.uid
             LEFT JOIN profiles pr ON pr.uid=p.uid ORDER BY p.id DESC LIMIT 250""")]
-        orders=[dict(r) for r in c.execute("""SELECT id,buyer,seller,product,amount,commission,created_at,delivery_status,updated_at,quantity,unit_price,checkout_id,demo_payment_ref
+        orders=[dict(r) for r in c.execute("""SELECT id,buyer,seller,product,amount,commission,created_at,delivery_status,updated_at,quantity,unit_price,checkout_id,demo_payment_ref,demo_tracking
             FROM orders ORDER BY id DESC LIMIT 250""")]
+        cases=[dict(r) for r in c.execute("""SELECT a.*,o.buyer,o.seller,o.product,o.amount,o.commission,o.delivery_status,
+            COALESCE(pr.shop,'Seller '||o.seller) AS shop,r.ref AS refund_ref,r.amount AS refund_amount,r.commission AS reversed_commission
+            FROM order_cases a JOIN orders o ON o.id=a.order_id LEFT JOIN profiles pr ON pr.uid=o.seller
+            LEFT JOIN demo_refunds r ON r.order_id=a.order_id
+            ORDER BY CASE WHEN a.state='open' THEN 0 ELSE 1 END,a.created_at DESC,a.order_id DESC LIMIT 250""")]
+        seller_balances={}
+        for case in cases:
+            case["available"]=None
+            if case["state"]=="open" and case["delivery_status"]=="delivered":
+                seller=case["seller"]
+                if seller not in seller_balances: seller_balances[seller]=demo_wallet(c,seller)["available"]
+                case["available"]=seller_balances[seller]
+        refund_totals=dict(c.execute("SELECT COUNT(*) AS count,COALESCE(SUM(amount),0) AS amount,COALESCE(SUM(commission),0) AS commission FROM demo_refunds").fetchone())
+        refund_totals["open"]=c.execute("SELECT COUNT(*) FROM order_cases WHERE state='open'").fetchone()[0]
+        refund_totals["net_gross"]=sums["gross"]-refund_totals["amount"]
+        refund_totals["net_commission"]=sums["commission"]-refund_totals["commission"]
+        refund_totals["net_share"]=refund_totals["net_gross"]-refund_totals["net_commission"]
         reviews=[dict(r) for r in c.execute("""SELECT r.order_id,r.rating,r.comment,r.hidden,r.updated_at,r.seller,o.product,
             COALESCE(pr.shop,'Seller '||r.seller) AS shop
             FROM reviews r JOIN orders o ON o.id=r.order_id LEFT JOIN profiles pr ON pr.uid=r.seller ORDER BY r.updated_at DESC,r.order_id DESC LIMIT 250""")]
         payments=[dict(r) for r in c.execute("""SELECT p.ref,p.buyer,p.checkout_id,p.amount,p.commission,p.status,p.origin,p.created_at,
-            (SELECT COUNT(*) FROM orders WHERE demo_payment_ref=p.ref) AS order_count
+            (SELECT COUNT(*) FROM orders WHERE demo_payment_ref=p.ref) AS order_count,
+            (SELECT COALESCE(SUM(amount),0) FROM demo_refunds WHERE payment_ref=p.ref) AS refunded_amount
             FROM demo_payments p ORDER BY p.created_at DESC,p.rowid DESC LIMIT 250""")]
         payouts=[dict(r) for r in c.execute("""SELECT p.ref,p.seller,p.amount,p.status,p.created_at,p.decided_at,u.suspended,
             COALESCE(pr.shop,'Seller '||p.seller) AS shop
@@ -919,14 +1017,14 @@ def owner_overview():
             COALESCE(SUM(CASE WHEN status='simulated_completed' THEN amount ELSE 0 END),0) AS completed FROM demo_payouts""").fetchone())
         delivered=c.execute("SELECT COALESCE(SUM(amount-commission),0) FROM orders WHERE delivery_status='delivered'").fetchone()[0]
         payout_totals["available"]=delivered-payout_totals["reserved"]-payout_totals["completed"]
-        payout_totals["awaiting_delivery"]=sums["gross"]-sums["commission"]-delivered
+        payout_totals["awaiting_delivery"]=refund_totals["net_share"]-delivered
         audit=[dict(r) for r in c.execute("SELECT id,action,target,created_at FROM owner_audit ORDER BY id DESC LIMIT 100")]
         storage=dict(c.execute("SELECT identifier,created_at FROM storage_meta WHERE id=1").fetchone())
     with lock:
         prune_rooms()
         active=[{"id":rid,"title":r["title"],"seller":r["owner"],"shop":r["shop"],"product":r["product"],"viewers":len(r["members"])} for rid,r in rooms.items()]
     return {"metrics":{**sums,**counts,"seller_share":sums["gross"]-sums["commission"],"live":len(active),
-        "viewers":sum(x["viewers"] for x in active)},"users":users,"applications":applications,"listings":listings,"orders":orders,"broadcasts":active,"audit":audit,"reviews":reviews,"payments":payments,"payouts":payouts,"paymentTotals":payment_totals,"payoutTotals":payout_totals,
+        "viewers":sum(x["viewers"] for x in active)},"users":users,"applications":applications,"listings":listings,"orders":orders,"broadcasts":active,"audit":audit,"reviews":reviews,"payments":payments,"payouts":payouts,"paymentTotals":payment_totals,"payoutTotals":payout_totals,"cases":cases,"refundTotals":refund_totals,
         "relayConfigured":CF_READY or (not CF_REQUESTED and bool(TURN)),"relayProvider":"Cloudflare" if CF_READY else ("Custom TURN" if TURN and not CF_REQUESTED else ""),"relaySettingsError":CF_REQUESTED and not CF_READY,"databaseDirectory":str(DB.parent),"storage":storage,"limit":250}
 
 def csv_cell(value):
@@ -937,11 +1035,13 @@ def csv_cell(value):
 def owner_export():
     out=io.StringIO(newline="")
     writer=csv.writer(out)
-    writer.writerow(["Demo order ID","Date UTC","Buyer ID","Seller ID","Product","Gross MUR","Commission MUR","Seller share MUR","Delivery status","Quantity","Unit price MUR","Checkout reference"])
+    writer.writerow(["Demo order ID","Date UTC","Buyer ID","Seller ID","Product","Gross MUR","Commission MUR","Seller share MUR","Delivery status","Quantity","Unit price MUR","Checkout reference","Demo refund MUR","Reversed commission MUR","Net MUR","Demo tracking"])
     with db() as c:
         for r in c.execute("SELECT * FROM orders ORDER BY id DESC LIMIT 10000"):
             stamp=datetime.fromtimestamp(r["created_at"],timezone.utc).isoformat() if r["created_at"] else ""
-            writer.writerow([r["id"],stamp,r["buyer"],r["seller"],csv_cell(r["product"]),f'{r["amount"]/100:.2f}',f'{r["commission"]/100:.2f}',f'{(r["amount"]-r["commission"])/100:.2f}',r["delivery_status"],r["quantity"],f'{r["unit_price"]/100:.2f}',r["checkout_id"] or ""])
+            writer.writerow([r["id"],stamp,r["buyer"],r["seller"],csv_cell(r["product"]),f'{r["amount"]/100:.2f}',f'{r["commission"]/100:.2f}',f'{(r["amount"]-r["commission"])/100:.2f}',r["delivery_status"],r["quantity"],f'{r["unit_price"]/100:.2f}',r["checkout_id"] or "",
+                f'{(r["amount"] if r["delivery_status"]=="refunded" else 0)/100:.2f}',f'{(r["commission"] if r["delivery_status"]=="refunded" else 0)/100:.2f}',
+                f'{(0 if r["delivery_status"]=="refunded" else r["amount"])/100:.2f}',r["demo_tracking"] or ""])
         owner_audit(c,"Export demo transactions","Latest 10000 orders maximum")
     return ("text/csv; charset=utf-8",out.getvalue().encode("utf-8-sig"))
 
@@ -954,6 +1054,38 @@ def owner_route(path,post,d,token):
         return {"ok":True}
     if path=="overview" and not post: return owner_overview()
     if path=="export" and not post: return owner_export()
+    if path=="case" and post:
+        oid=d.get("id"); action=d.get("action")
+        require(type(oid)==int and action in ("refund","reject") and d.get("demo_only") is True,"Invalid demo case decision")
+        note=clean(d.get("note"),400)
+        with db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            case=case_for_order(c,oid)
+            require(case,"Case not found",404)
+            target="refunded" if action=="refund" else "rejected"
+            if case["state"]!="open":
+                require(case["state"]==target and case["decision_note"]==note,"Case already decided. Refresh the dashboard.",409)
+                return case
+            order=c.execute("SELECT * FROM orders WHERE id=?",(oid,)).fetchone()
+            now=int(time.time())
+            if action=="refund":
+                require(order["delivery_status"]==case["original_status"],"Order status changed. Review manually.",409)
+                payment=c.execute("SELECT status,buyer FROM demo_payments WHERE ref=?",(order["demo_payment_ref"],)).fetchone()
+                require(payment and payment["status"]=="simulated_success" and payment["buyer"]==order["buyer"],"No matching successful demo payment. Review manually.",409)
+                if order["delivery_status"]=="delivered":
+                    wallet=demo_wallet(c,order["seller"])
+                    require(wallet["available"]>=order["amount"]-order["commission"],
+                        "Insufficient unreserved delivered demo earnings. Reject any pending payout to release its balance, or leave case open for manual reconciliation if already paid.",409)
+                c.execute("INSERT INTO demo_refunds(order_id,ref,payment_ref,amount,commission,created_at) VALUES(?,?,?,?,?,?)",
+                    (oid,demo_ref("R-D-"),order["demo_payment_ref"],order["amount"],order["commission"],now))
+                c.execute("UPDATE orders SET delivery_status='refunded',updated_at=? WHERE id=?",(now,oid))
+                c.execute("INSERT INTO order_events(order_id,status,created_at) VALUES(?,'refunded',?)",(oid,now))
+                # Never automatically restock: historical orders lack reliable product IDs.
+            c.execute("UPDATE order_cases SET state=?,decided_at=?,decision_note=? WHERE order_id=?",(target,now,note,oid))
+            for uid in (order["buyer"],order["seller"]):
+                notify_order(c,uid,oid,"case_"+target,now)
+            owner_audit(c,"Demo case "+action,oid)
+            return case_for_order(c,oid)
     if path=="payout" and post:
         ref=clean(d.get("ref"),80);action=d.get("action")
         require(action in ("complete","reject") and d.get("demo_only") is True,"Invalid demo payout action")
@@ -964,16 +1096,17 @@ def owner_route(path,post,d,token):
             require(row["status"]=="requested","Payout already decided. Refresh the dashboard.",409)
             if action=="complete":
                 require(not row["suspended"],"Restore suspended account or reject this demo payout",409)
+                require(not case_payout_hold(c,row["seller"]),"Resolve open delivered-order cases before completing this payout; reject to release the reservation",409)
                 require(demo_wallet(c,row["seller"])["available"]>=0,"Demo earnings balance is inconsistent",409)
             c.execute("UPDATE demo_payouts SET status=?,decided_at=? WHERE ref=?",("simulated_completed" if action=="complete" else "rejected",int(time.time()),ref))
             owner_audit(c,"Demo payout "+action,ref)
         return {"ok":True}
     if path=="payment-export" and not post:
         out=io.StringIO(newline="");writer=csv.writer(out)
-        writer.writerow(["Demo payment reference","Buyer ID","Status","Source","Attempted amount MUR","Demo commission MUR","Checkout","Date UTC"])
+        writer.writerow(["Demo payment reference","Buyer ID","Status","Source","Attempted amount MUR","Demo commission MUR","Checkout","Date UTC","Demo refunded MUR"])
         with db() as c:
-            for r in c.execute("SELECT * FROM demo_payments ORDER BY created_at DESC,rowid DESC LIMIT 10000"):
-                writer.writerow([csv_cell(r["ref"]),r["buyer"],r["status"],r["origin"],f'{r["amount"]/100:.2f}',f'{r["commission"]/100:.2f}',csv_cell(r["checkout_id"] or ""),datetime.fromtimestamp(r["created_at"],timezone.utc).isoformat() if r["created_at"] else ""])
+            for r in c.execute("SELECT p.*,(SELECT COALESCE(SUM(amount),0) FROM demo_refunds WHERE payment_ref=p.ref) AS refunded FROM demo_payments p ORDER BY created_at DESC,p.rowid DESC LIMIT 10000"):
+                writer.writerow([csv_cell(r["ref"]),r["buyer"],r["status"],r["origin"],f'{r["amount"]/100:.2f}',f'{r["commission"]/100:.2f}',csv_cell(r["checkout_id"] or ""),datetime.fromtimestamp(r["created_at"],timezone.utc).isoformat() if r["created_at"] else "",f'{r["refunded"]/100:.2f}'])
             owner_audit(c,"Export demo payments","Latest 10000 payment attempts")
         return ("text/csv; charset=utf-8",out.getvalue().encode("utf-8-sig"))
     if path=="account" and post:
@@ -1082,5 +1215,5 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(500,{"error":"Server error. Try again."})
 if __name__=="__main__":
     port=int(os.environ.get("PORT","8000"))
-    print(f"VYRO LIVE 18.0 private test listening on {port}",flush=True)
+    print(f"VYRO LIVE 19.0 private test listening on {port}",flush=True)
     ThreadingHTTPServer(("0.0.0.0",port),Handler).serve_forever()
