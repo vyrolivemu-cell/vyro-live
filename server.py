@@ -183,12 +183,15 @@ def cloudflare_ice(uid):
         require(CF_SECRET != CF_KEY_ID, "Streaming relay setup error (CF-SAME-KEY). Use the separate key ID and secret.", 503)
         require(not any(ch.isspace() for ch in CF_SECRET), "Streaming relay setup error (CF-SECRET-SPACE). Paste only the full TURN key secret.", 503)
         url = f"https://rtc.live.cloudflare.com/v1/turn/keys/{CF_KEY_ID}/credentials/generate-ice-servers"
-        req = Request(url, data=json.dumps({"ttl": 7200, "customIdentifier": f"vyro-{uid}"}).encode(),
-                      headers={"Authorization": "Bearer " + CF_SECRET, "Content-Type": "application/json"},
+        # Match the successful Render shell request: minimal documented TURN
+        # payload and an explicit application User-Agent, with no optional tag.
+        req = Request(url, data=b'{"ttl":7200}',
+                      headers={"Authorization": "Bearer " + CF_SECRET, "Content-Type": "application/json",
+                               "User-Agent": "VYRO-LIVE/14.0"},
                       method="POST")
         phase = "CF-REQUEST"
         try:
-            with turn_client.open(req, timeout=7) as res:
+            with turn_client.open(req, timeout=15) as res:
                 raw = res.read(65537)
             phase = "CF-RESPONSE-SIZE"
             if len(raw) > 65536:
@@ -675,5 +678,5 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(500,{"error":"Server error. Try again."})
 if __name__=="__main__":
     port=int(os.environ.get("PORT","8000"))
-    print(f"VYRO LIVE 14.0 private test with relay diagnostic 1 listening on {port}",flush=True)
+    print(f"VYRO LIVE 14.0 private test with relay request fix listening on {port}",flush=True)
     ThreadingHTTPServer(("0.0.0.0",port),Handler).serve_forever()
