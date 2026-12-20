@@ -1,4 +1,4 @@
-"""VYRO LIVE 21.0 — password-protected single-instance test service."""
+"""VYRO LIVE 22.0 — password-protected single-instance test service."""
 import csv, io, base64, hashlib, hmac, json, os, secrets, sqlite3, threading, time
 from contextlib import contextmanager
 from pathlib import Path
@@ -200,6 +200,23 @@ with db() as c:
         id INTEGER PRIMARY KEY,uid INTEGER NOT NULL REFERENCES users(id),
         kind TEXT NOT NULL,message TEXT NOT NULL,created_at INTEGER NOT NULL,read_at INTEGER)""")
     c.execute("CREATE INDEX IF NOT EXISTS account_updates_user ON account_updates(uid,id)")
+    # V22: separate rehearsal tables; no changes to payments, orders, sessions or approvals.
+    c.execute("""CREATE TABLE IF NOT EXISTS launch_checks(
+        key TEXT PRIMARY KEY,status TEXT NOT NULL CHECK(status IN ('not_started','in_progress','reviewed')),
+        note TEXT NOT NULL DEFAULT '',updated_at INTEGER NOT NULL)""")
+    c.execute("""CREATE TABLE IF NOT EXISTS seller_rehearsals(
+        uid INTEGER PRIMARY KEY REFERENCES users(id),merchant_type TEXT NOT NULL CHECK(merchant_type IN ('individual','business')),
+        status TEXT NOT NULL CHECK(status IN ('submitted','reviewed','changes_requested')),
+        submitted_at INTEGER NOT NULL,decided_at INTEGER,note TEXT NOT NULL DEFAULT '')""")
+    c.execute("""CREATE TABLE IF NOT EXISTS support_tickets(
+        id INTEGER PRIMARY KEY,uid INTEGER NOT NULL REFERENCES users(id),category TEXT NOT NULL,
+        subject TEXT NOT NULL,status TEXT NOT NULL CHECK(status IN ('open','answered','closed')),
+        created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL)""")
+    c.execute("""CREATE TABLE IF NOT EXISTS support_messages(
+        id INTEGER PRIMARY KEY,ticket_id INTEGER NOT NULL REFERENCES support_tickets(id),
+        author TEXT NOT NULL CHECK(author IN ('customer','owner')),message TEXT NOT NULL,created_at INTEGER NOT NULL)""")
+    c.execute("CREATE INDEX IF NOT EXISTS support_user ON support_tickets(uid,id)")
+    c.execute("CREATE INDEX IF NOT EXISTS support_thread ON support_messages(ticket_id,id)")
 
 class Problem(Exception):
     def __init__(self, message, status=400):
@@ -649,6 +666,50 @@ def demo_wallet(c, uid):
             "available":sales["delivered"]-payout["reserved"]-payout["completed"],
             "history":[dict(r) for r in c.execute("SELECT ref,amount,status,created_at,decided_at FROM demo_payouts WHERE seller=? ORDER BY created_at DESC,rowid DESC LIMIT 100",(uid,))]}
 
+LAUNCH_CHECKS=(
+    ("business","Business and platform setup","Confirm business registration, responsibilities, accounting and the launch operating model with appropriate advisers."),
+    ("policies","Customer policies and privacy","Have real terms, privacy, product rules, consent and consumer support processes reviewed for the launch jurisdiction."),
+    ("seller","Seller onboarding and verification","Choose a lawful identity/business verification process and secure handling of required documents. Do not collect them in this preview."),
+    ("payments","Approved payment provider","Choose a provider and confirm marketplace settlement, MUR support, onboarding, contracts and refund/payout responsibilities."),
+    ("sandbox","Payment sandbox and reconciliation","Verify provider sandbox callbacks, signatures, idempotency, amounts, refunds, settlement and error recovery before any real funds."),
+    ("security","Independent security review","Review authentication, permissions, secrets, abuse controls, dependency and infrastructure security, monitoring and incident response."),
+    ("storage","Backups and recovery","Test backup and restore on a separate environment, database migrations and rollback planning."),
+    ("capacity","Device and capacity testing","Test real devices, networks, media scaling, load, accessibility, failure handling and support staffing.")
+)
+SUPPORT_CATEGORIES=("Account","Seller access","Demo checkout","Live streaming","Technical issue","Other")
+REHEARSAL_CHECKS=("profile","business","delivery","returns","payout")
+def active_session(c,uid,session):
+    require(c.execute("""SELECT 1 FROM sessions s JOIN users u ON u.id=s.uid
+        WHERE u.id=? AND u.suspended=0 AND s.token=? AND s.expires>?""",(uid,session,int(time.time()))).fetchone(),
+        "Sign in first",401)
+
+def ticket_detail(c,row):
+    result=dict(row)
+    result["messages"]=[dict(r) for r in c.execute("SELECT author,message,created_at FROM support_messages WHERE ticket_id=? ORDER BY id",(row["id"],))]
+    return result
+
+def support_list(c,uid=None):
+    if uid is None:
+        rows=c.execute("""SELECT t.*,COALESCE(p.shop,'Account '||t.uid) AS shop
+             FROM support_tickets t LEFT JOIN profiles p ON p.uid=t.uid
+             ORDER BY CASE t.status WHEN 'open' THEN 0 WHEN 'answered' THEN 1 ELSE 2 END,t.updated_at DESC,t.id DESC LIMIT 100""").fetchall()
+    else:
+        rows=c.execute("""SELECT id,category,subject,status,created_at,updated_at FROM support_tickets WHERE uid=?
+             ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'answered' THEN 1 ELSE 2 END,updated_at DESC,id DESC LIMIT 50""",(uid,)).fetchall()
+    return [ticket_detail(c,r) for r in rows]
+
+def launch_snapshot(c):
+    recorded={r["key"]:dict(r) for r in c.execute("SELECT * FROM launch_checks")}
+    checks=[{"key":key,"title":title,"description":description,**{k:recorded.get(key,{}).get(k,v) for k,v in (("status","not_started"),("note",""),("updated_at",None))}} for key,title,description in LAUNCH_CHECKS]
+    rehearsals=[dict(r) for r in c.execute("""SELECT r.*,u.seller_status,u.suspended,COALESCE(p.shop,'Seller '||r.uid) AS shop
+        FROM seller_rehearsals r JOIN users u ON u.id=r.uid LEFT JOIN profiles p ON p.uid=r.uid
+        ORDER BY CASE WHEN r.status='submitted' THEN 0 ELSE 1 END,r.submitted_at DESC LIMIT 250""")]
+    return {"mode":"private_preview","real_payments":False,"launch_enabled":False,"checks":checks,
+        "reviewed":sum(x["status"]=="reviewed" for x in checks),
+        "support_open":c.execute("SELECT COUNT(*) FROM support_tickets WHERE status='open'").fetchone()[0],
+        "seller_submitted":c.execute("SELECT COUNT(*) FROM seller_rehearsals WHERE status='submitted'").fetchone()[0],
+        "tickets":support_list(c),"rehearsals":rehearsals}
+
 def route(path, post, d, session, device="Browser"):
     session=session_digest(session)
     with db() as c:
@@ -709,6 +770,44 @@ def route(path, post, d, session, device="Browser"):
             require(img,"Image not found",404)
             return ("image/jpeg",img["jpeg"])
         require(uid,"Sign in first",401)
+        if path=="/api/support" and not post:
+            return {"items":support_list(c,uid)}
+        if path=="/api/support" and post:
+            support_category=d.get("category")
+            require(support_category in SUPPORT_CATEGORIES and d.get("demo_only") is True,"Choose a category and confirm fictional test details")
+            subject=clean(d.get("subject"),100,3);message=clean(d.get("message"),800,3)
+            c.execute("BEGIN IMMEDIATE");active_session(c,uid,session)
+            require(c.execute("SELECT COUNT(*) FROM support_tickets WHERE uid=? AND status!='closed'",(uid,)).fetchone()[0]<10,"Close existing tickets with the owner before opening more",409)
+            require(c.execute("SELECT COUNT(*) FROM support_tickets WHERE uid=? AND created_at>?",(uid,now-86400)).fetchone()[0]<10,"Daily demo ticket limit reached",429)
+            tid=c.execute("INSERT INTO support_tickets(uid,category,subject,status,created_at,updated_at) VALUES(?,?,?,'open',?,?)",(uid,support_category,subject,now,now)).lastrowid
+            c.execute("INSERT INTO support_messages(ticket_id,author,message,created_at) VALUES(?,'customer',?,?)",(tid,message,now))
+            return {"id":tid}
+        if path=="/api/support/reply" and post:
+            tid=d.get("id"); require(type(tid)==int and tid>0 and d.get("demo_only") is True,"Invalid demo ticket reply")
+            message=clean(d.get("message"),800,3)
+            c.execute("BEGIN IMMEDIATE");active_session(c,uid,session)
+            row=c.execute("SELECT status FROM support_tickets WHERE id=? AND uid=?",(tid,uid)).fetchone()
+            require(row,"Ticket not found",404);require(row["status"]=="answered","Wait for an owner response or open a new ticket after closure",409)
+            require(c.execute("SELECT COUNT(*) FROM support_messages WHERE ticket_id=?",(tid,)).fetchone()[0]<19,"Message limit reached. Open a new ticket if needed.",409)
+            c.execute("INSERT INTO support_messages(ticket_id,author,message,created_at) VALUES(?,'customer',?,?)",(tid,message,now))
+            c.execute("UPDATE support_tickets SET status='open',updated_at=? WHERE id=?",(now,tid))
+            return {"ok":True}
+        if path=="/api/seller/rehearsal" and not post:
+            approved_seller(c,uid)
+            row=c.execute("SELECT merchant_type,status,submitted_at,decided_at,note FROM seller_rehearsals WHERE uid=?",(uid,)).fetchone()
+            return {"rehearsal":dict(row) if row else None}
+        if path=="/api/seller/rehearsal" and post:
+            kind=d.get("merchant_type"); checks=d.get("checks")
+            require(kind in ("individual","business") and isinstance(checks,list) and all(isinstance(k,str) for k in checks) and sorted(checks)==sorted(REHEARSAL_CHECKS) and d.get("demo_only") is True,
+                    "Complete every fictional rehearsal check")
+            c.execute("BEGIN IMMEDIATE");active_session(c,uid,session);approved_seller(c,uid)
+            prior=c.execute("SELECT merchant_type,status FROM seller_rehearsals WHERE uid=?",(uid,)).fetchone()
+            if prior and prior["status"]=="submitted" and prior["merchant_type"]==kind:return {"ok":True}
+            require(not prior or prior["status"]=="changes_requested","Rehearsal already submitted or reviewed",409)
+            c.execute("""INSERT INTO seller_rehearsals(uid,merchant_type,status,submitted_at,decided_at,note)
+                VALUES(?,?,'submitted',?,NULL,'') ON CONFLICT(uid) DO UPDATE SET merchant_type=excluded.merchant_type,status='submitted',submitted_at=excluded.submitted_at,decided_at=NULL,note=''""",(uid,kind,now))
+            account_update(c,uid,"rehearsal","Fictional seller readiness checklist submitted. Awaiting owner review.",now)
+            return {"ok":True}
         if path=="/api/logout" and post:
             c.execute("DELETE FROM sessions WHERE token=?",(session,)); return {"ok":True}
         if path=="/api/security/sessions" and not post:
@@ -1192,6 +1291,49 @@ def owner_route(path,post,d,token):
         with owner_lock: owner_sessions.pop(owner_token_key(token),None)
         return {"ok":True}
     if path=="overview" and not post: return owner_overview()
+    if path=="launch" and not post:
+        with db() as c:
+            c.execute("BEGIN")
+            return launch_snapshot(c)
+    if path=="launch/check" and post:
+        key=d.get("key");status=d.get("status")
+        require(key in tuple(x[0] for x in LAUNCH_CHECKS) and status in ("not_started","in_progress","reviewed") and d.get("demo_only") is True,"Invalid readiness update")
+        note=clean(d.get("note",""),300,0)
+        require(status!="reviewed" or len(note)>=3,"Record the review evidence or follow-up in a short note")
+        with db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            c.execute("""INSERT INTO launch_checks(key,status,note,updated_at) VALUES(?,?,?,?)
+                ON CONFLICT(key) DO UPDATE SET status=excluded.status,note=excluded.note,updated_at=excluded.updated_at""",(key,status,note,int(time.time())))
+            owner_audit(c,"Launch checklist "+status,key)
+        return {"ok":True,"launch_enabled":False}
+    if path=="launch/rehearsal" and post:
+        uid=d.get("uid");decision=d.get("decision");note=clean(d.get("note",""),400,3)
+        require(type(uid)==int and uid>0 and decision in ("reviewed","changes_requested") and d.get("demo_only") is True,"Invalid rehearsal decision")
+        with db() as c:
+            c.execute("BEGIN IMMEDIATE");approved_seller(c,uid)
+            row=c.execute("SELECT status FROM seller_rehearsals WHERE uid=?",(uid,)).fetchone()
+            require(row and row["status"]=="submitted","No submitted rehearsal awaiting review",409)
+            now=int(time.time())
+            c.execute("UPDATE seller_rehearsals SET status=?,decided_at=?,note=? WHERE uid=?",(decision,now,note,uid))
+            account_update(c,uid,"rehearsal","Fictional seller checklist "+("reviewed. This is not business or identity verification." if decision=="reviewed" else "needs changes. Check Studio."),now)
+            owner_audit(c,"Demo seller checklist "+decision,uid)
+        return {"ok":True}
+    if path=="support/reply" and post:
+        tid=d.get("id");decision=d.get("decision");message=clean(d.get("message"),800,3)
+        require(type(tid)==int and tid>0 and decision in ("answered","closed") and d.get("demo_only") is True,"Invalid support decision")
+        with db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row=c.execute("SELECT uid,status FROM support_tickets WHERE id=?",(tid,)).fetchone()
+            require(row,"Ticket not found",404)
+            require(row["status"]!="closed" and (row["status"]=="open" or decision=="closed"),"Ticket state changed. Refresh dashboard.",409)
+            count=c.execute("SELECT COUNT(*) FROM support_messages WHERE ticket_id=?",(tid,)).fetchone()[0]
+            require(count<20 and (decision=="closed" or count<19),"Message limit reached. Close this ticket with a final reply.",409)
+            now=int(time.time())
+            c.execute("INSERT INTO support_messages(ticket_id,author,message,created_at) VALUES(?,'owner',?,?)",(tid,message,now))
+            c.execute("UPDATE support_tickets SET status=?,updated_at=? WHERE id=?",(decision,now,tid))
+            account_update(c,row["uid"],"support","Demo support ticket #"+str(tid)+(" closed. View the final reply in Help." if decision=="closed" else " has an owner reply. View Help."),now)
+            owner_audit(c,"Demo support "+decision,tid)
+        return {"ok":True}
     if path=="export" and not post: return owner_export()
     if path=="case" and post:
         oid=d.get("id"); action=d.get("action")
@@ -1321,6 +1463,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options","nosniff")
         self.send_header("Referrer-Policy","no-referrer")
         self.send_header("X-Frame-Options","DENY")
+        self.send_header("X-Robots-Tag","noindex, nofollow")
         self.send_header("Permissions-Policy","camera=(self), microphone=(self), geolocation=(), payment=()")
         self.send_header("Cross-Origin-Resource-Policy","same-origin")
         if challenge: self.send_header("WWW-Authenticate",'Basic realm="VYRO private preview"')
@@ -1363,5 +1506,5 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(500,{"error":"Server error. Try again."})
 if __name__=="__main__":
     port=int(os.environ.get("PORT","8000"))
-    print(f"VYRO LIVE 21.0 private test listening on {port}",flush=True)
+    print(f"VYRO LIVE 22.0 private test listening on {port}",flush=True)
     ThreadingHTTPServer(("0.0.0.0",port),Handler).serve_forever()

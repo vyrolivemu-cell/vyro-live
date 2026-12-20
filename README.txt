@@ -1,24 +1,90 @@
-VYRO LIVE 21.0 — Account security, notifications and mobile web app preparation
+VYRO LIVE 22.0 — Commercial launch preparation
 20 December 2026 | PRIVATE TEST ONLY | Mauritius, MUR
 
-DEPLOY V21
-1. End any active test broadcast. Back up the existing database privately.
-   Keep the /data disk, existing VYRO_DB and all Render secret settings.
-2. Extract this NEW ZIP into a NEW folder named VYRO21.
-   Check README.txt says VYRO LIVE 21.0. Upload ALL 15 extracted files:
+DEPLOY V22
+1. End any test broadcast. Back up the existing demo database privately.
+   Keep persistent /data, VYRO_DB and every existing Render secret.
+2. Extract this NEW ZIP into a NEW folder named VYRO22.
+   Check README.txt says VYRO LIVE 22.0. Upload all 15 extracted files:
    https://github.com/vyrolivemu-cell/vyro-live/upload/main
-   Commit to main: VYRO LIVE 21.0 upgrade.
-   The Dockerfile must be replaced together with the new manifest,
-   service worker and both icons.
-3. Wait for Render to show green Live. Refresh with Ctrl+F5 on laptop.
-   On phone reopen https://vyro-live-2lvj.onrender.com/?v=21
-   Confirm Version 21.0. No new environment variables are required.
-4. Confirm database ID, seller accounts, refund #3, completed demo payout
-   and prior reviews. The migration hashes existing active session tokens
-   in place. Active browsers retain their raw token until expiry/revocation.
-   Do NOT roll back to old code against the migrated database: old code
-   cannot authenticate the hashed records; before any rollback, consult
-   the backup and preserve subsequent accounting data.
+   Commit to main: VYRO LIVE 22.0 upgrade.
+3. Wait for Render to show green Live. If necessary, use Manual Deploy >
+   Deploy latest commit once. Refresh with Ctrl+F5 on laptop.
+   Open https://vyro-live-2lvj.onrender.com/?v=22
+   Confirm 22.0 on laptop and phone. On the installed web app, close
+   and reopen it while online to fetch the current version. No new
+   environment variables or credentials are required.
+4. In the owner dashboard, compare database ID to the previous value.
+   Confirm old accounts, completed demo payout, refund, orders, active
+   session controls and live streaming still work.
+
+PHASE 22 — OWNER LAUNCH READINESS
+- Owner dashboard > Launch readiness. Eight external review topics:
+  business/platform setup, policies/privacy, seller verification,
+  approved payment provider, payment sandbox/reconciliation,
+  independent security review, backups/recovery, and device/capacity.
+- Status: Not started, In progress, Review recorded. Save a brief
+  non-sensitive note. A recorded review is NOT independent assessment,
+  legal compliance, actual provider approval or a release authorization.
+  All eight can be recorded while commercial launch is still disabled.
+  These statuses are owner tracking notes only.
+- The existing private access gate, owner password, demo checkout
+  and payout flows remain in force. No public-release switch, real
+  funds, external identity verification, card or bank collection.
+  No provider has been selected or connected. The owner still needs
+  to arrange separate reviews and production implementation.
+- Payment integration preparation: before choosing a provider, confirm
+  marketplace model, MUR, merchant/seller onboarding, settlements, risk,
+  costs and responsibilities with the provider and appropriate advisers.
+  Implement a separate provider sandbox, using approved hosted checkout.
+  Design a provider transaction reference tied to each internal checkout,
+  server-side verification of signed callbacks and amount/currency,
+  idempotent processing under retries, reconciliation of provider records,
+  refund/payout failures and discrepancy handling. Never treat a browser
+  redirect alone as payment confirmation. Keep sandbox and production
+  credentials separate, secret and out of GitHub. Do not run actual
+  payments against the demo ledger.
+
+PHASE 22 — HELP CENTRE
+- Account > Help centre. Sign in. Choose a topic and submit a fictional
+  ticket subject and message. Maximum 10 active tickets per user, 10
+  new tickets/day, up to 20 messages/ticket. Each user sees only their
+  tickets (latest 50, active first).
+- Owner dashboard > Help tickets. Owner can inspect latest 100,
+  reply, receive a customer follow-up, or reply and close. The customer
+  can follow up after an owner answer. Refresh Help to see the thread.
+  Owner replies/closure generate the customer's in-app update.
+- Use Orders for demo cancellations, refunds and disputes. Help tickets
+  do not alter financial records. Never paste real personal information,
+  addresses, identity documents, passwords, recovery codes, payment
+  information or API credentials into a demo ticket or launch note.
+- Help includes private preview rules, not final commercial terms,
+  legal advice or a final privacy notice.
+
+PHASE 22 — SELLER LAUNCH REHEARSAL
+- Open Studio from an existing approved fictional seller account.
+  Open seller checklist. Select a fictional seller type and confirm five
+  demo training checks, plus the fictional-use acknowledgement.
+- Owner dashboard > Seller rehearsal. Enter fictional feedback and
+  Record demo review or Request changes. Seller can refresh their
+  checklist, see feedback and resubmit if changes are requested.
+- Separate from actual seller approval and identity verification.
+  No ID images, documents, registration numbers, banking information
+  or real business details are requested. No verified badge is granted.
+
+TEST RESULTS AND LIMITS
+- Automated local Python HTTP/database tests and JavaScript mock UI
+  tests cover V21->V22 migration, existing features, new authorization,
+  seller rehearsal, launch lock, ticket privacy, messages and restart.
+  Actual mobile/browser rendering of V22 remains to be tested after
+  deployment (local Chromium executable was unavailable).
+- No change to live.js, video transport, payment/refund balances, existing
+  accounts, or the V21 install icons/manifest. Additional database tables
+  are additive. The extra owner workflows and notices persist on the disk.
+- V22 completes the planned private-preview feature sequence; it is NOT
+  a commercial launch-ready certification. External business, privacy,
+  payment, security, backups, support and real traffic/media validation
+  and any required production code changes remain outstanding.
 
 PHASE 21 — ACCOUNT SECURITY, UPDATES AND INSTALLABLE WEB APP
 - Account > Account security shows current and other active sessions,

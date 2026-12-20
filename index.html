@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#11111b"><title>VYRO LIVE | Live shopping</title>
+<meta name="theme-color" content="#11111b"><meta name="robots" content="noindex,nofollow"><title>VYRO LIVE | Live shopping</title>
 <link rel="stylesheet" href="/styles.css"><link rel="icon" href="/icon-192.png"><link rel="apple-touch-icon" href="/icon-192.png"><link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
 <script defer src="/app.js"></script><script defer src="/live.js"></script>
 </head>
@@ -14,11 +14,11 @@
 <button data-nav="studio"><span class="navicon">＋</span> Studio</button>
 <button data-nav="orders"><span class="navicon">▤</span> Orders</button>
 <button data-nav="account"><span class="navicon">●</span> Account</button>
-</nav><div class="side-footer"><span class="dot"></span> Private preview 21.0<br> Mauritius · MUR</div></aside>
+</nav><div class="side-footer"><span class="dot"></span> Private preview 22.0<br> Mauritius · MUR</div></aside>
 <div class="main">
 <header class="topbar"><a class="logo mobile-logo" href="#" data-nav="discover">VYRO<span>LIVE</span></a><p class="desktop-title" id="desktopTitle">Explore</p><div class="header-actions"><button class="cart-link updates-link" data-nav="notifications" id="updatesLink" aria-label="Updates" hidden>Updates <span id="updatesCount">0</span></button><button class="cart-link" data-nav="cart" aria-label="Shopping cart">Cart <span id="cartCount">0</span></button><button class="accountLink" data-nav="account"><span class="avatar" id="avatar">V</span><span id="accountLabel">Sign in</span></button></div></header>
 <main>
-<div class="preview-line"><span class="dot"></span> Private test · No real payments <span class="version">21.0</span></div>
+<div class="preview-line"><span class="dot"></span> Private test · No real payments <span class="version">22.0</span></div>
 <div id="globalStatus" class="notice" hidden role="status" aria-live="polite"></div>
 <section class="view" id="discover">
 <div class="headline"><div><p class="eyebrow">SHOP DIFFERENTLY</p><h1>Discover something good.</h1></div><button class="quiet" id="refresh">Refresh</button></div>
@@ -65,7 +65,7 @@
 <button class="secondary" id="refreshApproval" type="button">Refresh approval status</button><p class="muted" id="applicationStatus" role="status" hidden></p>
 </section>
 <div id="studioContent" hidden>
-<div class="panel seller-access"><div><strong>Selling access approved</strong><p class="muted" id="sellerAccessNote"></p></div><button class="secondary" id="openMyShop">View my shop</button></div>
+<div class="panel seller-access"><div><strong>Selling access approved</strong><p class="muted" id="sellerAccessNote"></p></div><button class="secondary" id="openMyShop">View my shop</button></div><div class="panel"><h2>Seller launch rehearsal</h2><p class="muted">Practise the future onboarding checklist with fictional information. This does not verify your identity or change your selling access.</p><button class="secondary" data-nav="rehearsal" type="button">Open seller checklist</button></div>
 <div class="summary"><div><span>My products</span><strong id="ownCount">0</strong></div><div><span>Demo sales</span><strong id="saleTotal">Rs 0</strong></div><div><span>Monthly fee</span><strong>Rs 0</strong></div></div>
 <section class="panel seller-overview" id="sellerOverview">
 <div class="section-head overview-head"><div><h2>Sales overview</h2><p class="muted">Demo sales · before costs</p></div><button type="button" class="quiet" id="refreshSeller">Refresh</button></div>
@@ -127,6 +127,7 @@
 <section class="view" id="account" hidden><div class="headline"><div><p class="eyebrow">YOUR PROFILE</p><h1>Account</h1></div></div><div class="panel account-panel"><h2 id="accountState">Create your free account</h2><p class="muted">No monthly subscription. 5% commission on successful sales (simulated in this preview).</p><form id="accountForm"><label>Email<input id="email" type="email" autocomplete="email" required></label><label>Password<input id="pw" type="password" minlength="10" maxlength="256" autocomplete="current-password" required placeholder="At least 10 characters"></label><div class="form-row"><button class="primary" type="submit" value="register">Register</button><button class="secondary" type="submit" value="login">Sign in</button></div></form><form id="displayNameForm" hidden><label>Display name<input id="displayName" maxlength="60" placeholder="Your name"></label><button type="submit" class="primary">Save name</button><p id="displayStatus" class="muted" role="status"></p></form><button class="secondary" id="logout" hidden>Sign out</button>
 <button class="text-button" id="forgotPassword" type="button">Forgot your password?</button>
 <form id="resetForm" hidden autocomplete="off"><h3>Recover your account</h3><p class="muted">Use the recovery code saved from your account. No email or SMS is sent.</p><label>Account email<input type="email" id="resetEmail" maxlength="254" autocomplete="email" required></label><label>Recovery code<input type="password" id="resetCode" maxlength="128" autocomplete="off" required></label><label>New password<input type="password" id="resetPassword" minlength="10" maxlength="256" autocomplete="new-password" required></label><button class="primary" type="submit">Reset password</button><button class="secondary" type="button" id="cancelReset">Cancel</button><p class="muted" id="resetStatus" role="status"></p></form>
+<section class="recovery-panel"><h3>Help &amp; policies</h3><p class="muted">Contact the owner about a private test issue and read the preview rules.</p><button type="button" class="secondary" data-nav="help">Help centre</button></section>
 <section id="securityPanel" class="recovery-panel" hidden>
 <h3>Account security</h3><p class="muted">Review active browser sessions. Sessions expire after 24 hours. Browser labels are approximate.</p>
 <div class="section-head"><strong id="sessionCount">Active sessions</strong><button id="refreshSessions" type="button" class="quiet">Refresh</button></div><div id="sessionList" class="session-list"></div>
@@ -135,6 +136,31 @@
 </section>
 <section class="recovery-panel"><h3>VYRO on your phone</h3><p class="muted">Open this site in your regular mobile browser. If available, choose Install app or Add to home screen from its menu. This is a private web app, not a Play Store or App Store release. Internet access is required.</p><button id="installApp" type="button" class="secondary" hidden>Install VYRO LIVE</button><p id="installStatus" class="muted" role="status"></p></section>
 <section id="recoveryPanel" class="recovery-panel" hidden><h3>Account recovery</h3><p id="recoveryState" class="muted"></p><p class="muted">Create a private one-time recovery code and save it somewhere safe. A new code replaces the previous one. Do not share it or take a screenshot to send to anyone.</p><form id="recoveryForm" autocomplete="off"><label>Current password<input id="recoveryPassword" type="password" minlength="10" maxlength="256" autocomplete="current-password" required></label><button type="submit" class="secondary">Generate recovery code</button></form><div id="recoveryResult" class="notice" hidden><strong>Save this code now. It cannot be shown again.</strong><code id="recoveryCode"></code><button class="secondary" id="hideCode">I have saved my code</button></div><p id="recoveryStatus" class="muted" role="status"></p></section><p id="msg" role="status" aria-live="polite" class="muted"></p></div></section>
+<section class="view" id="help" hidden>
+<div class="headline"><div><p class="eyebrow">PRIVATE PREVIEW</p><h1>Help centre</h1></div><button type="button" id="refreshHelp" class="quiet">Refresh</button></div>
+<div class="panel"><h2>Support tickets</h2><p class="muted">Use fictional details only. The platform owner can read your tickets. Never submit passwords, recovery codes, card or bank information, personal addresses, identity documents or real customer details. For a demo cancellation or refund, use Orders instead.</p>
+<div id="supportGate" class="empty">Sign in to contact the owner. <button type="button" class="secondary" data-nav="account">Sign in</button></div>
+<div id="supportContent" hidden>
+<form id="supportForm"><label>Topic<select id="supportCategory" required><option>Account</option><option>Seller access</option><option>Demo checkout</option><option>Live streaming</option><option>Technical issue</option><option>Other</option></select></label>
+<label>Subject<input id="supportSubject" minlength="3" maxlength="100" required></label><label>Describe the demo issue<textarea id="supportMessage" minlength="3" maxlength="800" rows="4" required></textarea></label>
+<label class="check-label"><input type="checkbox" id="supportDemo" required> I am using fictional test details only.</label><button class="primary" type="submit">Send demo ticket</button></form>
+<h3>My tickets</h3><div id="mySupportTickets"></div></div><p class="muted" id="supportStatus" role="status"></p></div>
+<div class="panel"><h2>Private preview rules</h2><p class="muted">These are test-use guidelines, not the final legally reviewed commercial terms or privacy notice.</p>
+<details open><summary>Shopping and payments</summary><p>Orders, 5% commission, cancellations, refunds, balances and payouts are simulated in MUR. No money is charged, held or transferred. No real deliveries are arranged.</p></details>
+<details><summary>Seller and product conduct</summary><p>Use original or authorised content, truthful fictional listings and respectful broadcasts. Do not list unsafe, illegal or prohibited products or disclose real customer information. Preview seller approval and rehearsal review are not verification.</p></details>
+<details><summary>Privacy and security</summary><p>Keep credentials private. The test stores accounts, demo listings, transactions, messages and activity needed for the preview. The owner can inspect and moderate test activity. Do not upload real identity, banking or customer records.</p></details>
+<details><summary>Support and order issues</summary><p>Use support tickets for test issues and the Orders section for demo order disputes. The owner can end broadcasts, restrict accounts and decide demo cases. Real commercial terms, privacy and return rules require separate review before launch.</p></details></div>
+<button type="button" class="secondary" data-nav="account">Back to Account</button></section>
+<section class="view" id="rehearsal" hidden><div class="headline"><div><h1>Seller launch rehearsal</h1><p class="muted">Fictional checklist only — no verification documents.</p></div><button class="quiet" id="refreshRehearsal" type="button">Refresh</button></div>
+<div class="panel"><div id="rehearsalState"></div><form id="rehearsalForm" hidden><label>Fictional seller type<select id="rehearsalType"><option value="individual">Individual demo seller</option><option value="business">Fictional business</option></select></label>
+<p>Confirm that you have practised these steps:</p>
+<label class="check-label"><input id="rehearsalProfile" type="checkbox" required> Create and review a fictional shop profile.</label>
+<label class="check-label"><input id="rehearsalBusiness" type="checkbox" required> Understand that real identity and business verification will be separate.</label>
+<label class="check-label"><input id="rehearsalDelivery" type="checkbox" required> Practise stock and simulated delivery updates.</label>
+<label class="check-label"><input id="rehearsalReturns" type="checkbox" required> Understand the demo cancellation and refund process.</label>
+<label class="check-label"><input id="rehearsalPayout" type="checkbox" required> Understand that earnings and payouts are not real money.</label>
+<label class="check-label"><input id="rehearsalDemo" type="checkbox" required> I confirm this is a fictional rehearsal, not commercial approval.</label>
+<button class="primary" type="submit">Submit demo checklist</button></form><p id="rehearsalStatus" class="muted" role="status"></p></div><button type="button" class="secondary" data-nav="studio">Back to Studio</button></section>
 <dialog id="detailDialog" class="panel edit-dialog detail-dialog"><div class="detail-head"><h2>Product details</h2><button id="closeDetail" class="quiet" type="button">Close</button></div><div id="detailBody"></div></dialog>
 </main>
 </div></div>

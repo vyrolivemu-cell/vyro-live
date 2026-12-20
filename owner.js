@@ -1,6 +1,6 @@
 "use strict";
 const $=id=>document.getElementById(id);
-let ownerToken="",snapshot=null,busy=false;
+let ownerToken="",snapshot=null,launchSnapshot=null,busy=false;
 const fmt=new Intl.NumberFormat("en-MU",{minimumFractionDigits:2,maximumFractionDigits:2});
 const money=n=>"Rs "+fmt.format(Number(n||0)/100);
 const number=n=>Number(n||0).toLocaleString("en-MU");
@@ -9,8 +9,8 @@ function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className
 function label(text,cls=""){return el("span","pill "+cls,text)}
 function msg(text,error=false){const e=$("ownerNotice");e.textContent=text;e.classList.toggle("error",error);e.hidden=!text}
 function showGate(message=""){
- ownerToken="";snapshot=null;
- for(const id of ["ownerOrders","ownerUsers","ownerListings","ownerBroadcasts","ownerAudit","ownerReviews","ownerApplications","ownerPayments","ownerPayouts","ownerCases"])$(id).replaceChildren();
+ ownerToken="";snapshot=null;launchSnapshot=null;
+ for(const id of ["ownerOrders","ownerUsers","ownerListings","ownerBroadcasts","ownerAudit","ownerReviews","ownerApplications","ownerPayments","ownerPayouts","ownerCases","ownerLaunchChecks","ownerSupportTickets","ownerRehearsals"])$(id).replaceChildren();
  $("ownerDashboard").hidden=true;$("ownerLogout").hidden=true;$("ownerGate").hidden=false;$("ownerPassword").value="";
  if(message)msg(message,true);else msg("")
 }
@@ -181,7 +181,71 @@ function render(){
  txt("ownerNetSummary","Refunds: "+money(rt.amount)+" · Net sales: "+money(rt.net_gross??m.gross)+" · Net VYRO commission: "+money(rt.net_commission??m.commission));
  renderCases();renderPayments();renderPayouts();txt("pendingSellers",number(m.pending_sellers));renderApplications();renderOrders();renderUsers();renderListings();renderBroadcasts();renderReviews();renderAudit();
 }
-async function refresh(){snapshot=await api("overview");render()}
+function makeSelect(options,current){
+ const select=el("select");
+ for(const [value,name] of options){const opt=el("option","",name);opt.value=value;select.append(opt)}
+ select.value=current;return select
+}
+function fieldLabel(text,field){const l=el("label","",text);l.append(field);return l}
+function renderLaunch(){
+ if(!launchSnapshot)return;
+ txt("launchReviewed",launchSnapshot.reviewed+" / "+launchSnapshot.checks.length);
+ txt("ownerSupportCount",number(launchSnapshot.support_open));txt("ownerRehearsalCount",number(launchSnapshot.seller_submitted));
+ const checks=$("ownerLaunchChecks");checks.replaceChildren();
+ for(const c of launchSnapshot.checks){
+  const card=el("article","launch-card"),form=el("form");
+  card.append(el("h3","",c.title),el("p","muted",c.description));
+  const select=makeSelect([["not_started","Not started"],["in_progress","In progress"],["reviewed","Review recorded"]],c.status);
+  const note=el("textarea");note.rows=3;note.maxLength=300;note.value=c.note;note.placeholder="Review reference or remaining tasks";
+  const save=el("button","secondary","Save checklist entry");save.type="submit";
+  form.append(fieldLabel("Review status",select),fieldLabel("Non-sensitive notes",note),save);
+  form.onsubmit=e=>{e.preventDefault();if(select.value==="reviewed"&&note.value.trim().length<3){msg("Record a short review note first.",true);return}run(async()=>{await api("launch/check",{key:c.key,status:select.value,note:note.value.trim(),demo_only:true});await refresh()},"Checklist entry saved. Launch remains disabled.")};
+  if(c.updated_at)card.append(el("small","muted","Last updated "+date(c.updated_at)));
+  card.append(form);checks.append(card)
+ }
+ const tickets=$("ownerSupportTickets");tickets.replaceChildren();
+ if(!launchSnapshot.tickets.length)tickets.append(el("div","empty","No demo support tickets yet."));
+ for(const t of launchSnapshot.tickets){
+  const card=el("article","launch-card");
+  card.append(el("h3","","#"+t.id+" · "+t.subject),el("p","muted",t.shop+" · account #"+t.uid+" · "+t.category+" · "+date(t.updated_at)),label(({open:"Awaiting owner",answered:"Answered",closed:"Closed"})[t.status],t.status==="closed"?"green":"amber"));
+  for(const m of t.messages){
+   const bubble=el("div","support-message");bubble.append(el("small","muted",(m.author==="owner"?"Owner":"Customer")+" · "+date(m.created_at)),el("p","",m.message));card.append(bubble)
+  }
+  if(t.status!=="closed"&&t.messages.length<20){
+   const reply=el("textarea");reply.rows=3;reply.maxLength=800;reply.placeholder="Fictional response only";
+   card.append(fieldLabel("Owner response",reply));
+   function send(decision){
+    if(reply.value.trim().length<3){msg("Enter a response of at least three characters.",true);return}
+    if(decision==="closed"&&!window.confirm("Close this demo support ticket?"))return;
+    run(async()=>{await api("support/reply",{id:t.id,message:reply.value.trim(),decision,demo_only:true});await refresh()},"Demo ticket updated.")
+   }
+   const actions=el("div","owner-launch-actions");
+   if(t.status==="open"&&t.messages.length<19)actions.append(action("Send reply",false,()=>send("answered")));
+   actions.append(action("Reply & close",false,()=>send("closed")));card.append(actions)
+  }
+  tickets.append(card)
+ }
+ const rehearsals=$("ownerRehearsals");rehearsals.replaceChildren();
+ if(!launchSnapshot.rehearsals.length)rehearsals.append(el("div","empty","No seller checklists submitted yet."));
+ for(const r of launchSnapshot.rehearsals){
+  const card=el("article","launch-card");
+  card.append(el("h3","",r.shop+" · #"+r.uid),el("p","muted",(r.merchant_type==="business"?"Fictional business":"Individual demo seller")+" · "+date(r.submitted_at)),label(({submitted:"Awaiting review",reviewed:"Demo checklist reviewed",changes_requested:"Changes requested"})[r.status],r.status==="reviewed"?"green":"amber"),el("p","muted","Five fictional checks confirmed. Not identity verified."));
+  if(r.note)card.append(el("p","",r.note));
+  if(r.status==="submitted"&&r.seller_status==="approved"&&!r.suspended){
+   const note=el("textarea");note.rows=3;note.maxLength=400;note.placeholder="Non-sensitive feedback for seller";card.append(fieldLabel("Review feedback",note));
+   function decide(decision){
+    if(note.value.trim().length<3){msg("Enter review feedback first.",true);return}
+    run(async()=>{await api("launch/rehearsal",{uid:r.uid,decision,note:note.value.trim(),demo_only:true});await refresh()},"Fictional checklist updated. No identity verification.")
+   }
+   const actions=el("div","owner-launch-actions");actions.append(action("Record demo review",false,()=>decide("reviewed")),action("Request changes",false,()=>decide("changes_requested")));card.append(actions)
+  }
+  rehearsals.append(card)
+ }
+}
+async function refresh(){
+ const session=ownerToken;const [overview,launch]=await Promise.all([api("overview"),api("launch")]);
+ if(session!==ownerToken)return;snapshot=overview;launchSnapshot=launch;render();renderLaunch()
+}
 async function unlock(){
  await run(async()=>{
   const pw=$("ownerPassword").value;

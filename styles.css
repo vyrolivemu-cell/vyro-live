@@ -73,3 +73,12 @@
 #securityPanel form {border-top:1px solid var(--line);padding-top:18px;margin-top:18px}
 #securityPanel .section-head {flex-wrap:wrap}
 #accountUpdateList {margin-bottom:22px}
+
+/* V22 private support and rehearsal */
+.support-card {margin-top:14px;padding:14px;border:1px solid var(--line);border-radius:14px;overflow-wrap:anywhere}
+.support-message {padding:10px 12px;margin:8px 0;background:var(--bg);border-radius:10px;white-space:pre-wrap}
+.support-message p {margin:4px 0}
+#help details {border-top:1px solid var(--line);padding:12px 0}
+#help summary {cursor:pointer;font-weight:650;color:var(--accent)}
+#help .panel,#rehearsal .panel {margin-bottom:18px}
+#rehearsalForm .check-label {margin:12px 0;align-items:flex-start}

@@ -3,7 +3,7 @@ const $=id=>document.getElementById(id);
 const currency=new Intl.NumberFormat("en-MU",{minimumFractionDigits:2,maximumFractionDigits:2});
 const money=n=>"Rs "+currency.format(Number(n)/100);
 let paymentHistory=[],walletState=null,pendingPayout=null,caseOrder=null;
-let accountUpdates={items:[],unread:0},installPrompt=null;
+let accountUpdates={items:[],unread:0},installPrompt=null,supportTickets=[],sellerRehearsal=null;
 let sellerStats=null,stockProduct=null,reviewOrder=null,notificationState={items:[],unread:0},notificationRequest=null,detailVersion=0;
 let editedProduct=null,orderFilter="all",editPhoto="",editPhotoBusy=false,editPhotoVersion=0;
 const categories=["Electronics","Fashion","Beauty","Home & Living","Sports & Outdoors","Food & Grocery","Kids & Baby","Other"];
@@ -12,7 +12,7 @@ let cart=[],pendingCheckout=null,cartLoaded=false;
 let token="",me=null,products=[],myProducts=[],orders=[],filter="all",page="discover",photo="",photoBusy=false,photoVersion=0,pending=new Set();
 try{token=sessionStorage.getItem("vyro10-session")||""}catch{}
 function setToken(t){
- if(token!==t){caseOrder=null;if($("caseDialog").open)$("caseDialog").close();$("caseNote").value="";paymentHistory=[];walletState=null;pendingPayout=null;status("payoutStatus","");try{sessionStorage.removeItem("vyro18-payout")}catch{};clearRecovery();clearSecurity();accountUpdates={items:[],unread:0};activeShop=null;shopState=null;shopDirectory=[];categoryProducts=null;cart=[];pendingCheckout=null;cartLoaded=false;sellerStats=null;notificationState={items:[],unread:0};stockProduct=null;reviewOrder=null;try{sessionStorage.removeItem("vyro12-cart")}catch{}}
+ if(token!==t){caseOrder=null;if($("caseDialog").open)$("caseDialog").close();$("caseNote").value="";paymentHistory=[];walletState=null;pendingPayout=null;status("payoutStatus","");try{sessionStorage.removeItem("vyro18-payout")}catch{};clearRecovery();clearSecurity();clearLaunchViews();accountUpdates={items:[],unread:0};activeShop=null;shopState=null;shopDirectory=[];categoryProducts=null;cart=[];pendingCheckout=null;cartLoaded=false;sellerStats=null;notificationState={items:[],unread:0};stockProduct=null;reviewOrder=null;try{sessionStorage.removeItem("vyro12-cart")}catch{}}
  token=t;try{if(t)sessionStorage.setItem("vyro10-session",t);else sessionStorage.removeItem("vyro10-session")}catch{}
 }
 function restoreCart(){
@@ -49,7 +49,7 @@ function navigate(destination){
  page=destination;
  for(const section of document.querySelectorAll(".view"))section.hidden=section.id!==destination;
  for(const b of document.querySelectorAll("[data-nav]")){if(b.dataset.nav===destination)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current")}
- $("desktopTitle").textContent={discover:"Explore",live:"Live",studio:"Studio",orders:"Orders",account:"Account",cart:"Cart",notifications:"Updates",shops:"Shops",storefront:"Shop",payments:"Payment history",wallet:"Demo earnings & payouts"}[destination];
+ $("desktopTitle").textContent={discover:"Explore",live:"Live",studio:"Studio",orders:"Orders",account:"Account",cart:"Cart",notifications:"Updates",shops:"Shops",storefront:"Shop",payments:"Payment history",wallet:"Demo earnings & payouts",help:"Help centre",rehearsal:"Seller launch rehearsal"}[destination];
  if(destination==="cart"){renderCart();if(me&&!pendingCheckout)loadProducts().catch(e=>notice(e.message,true))}
  if(destination==="live")listLive().catch(e=>notice(e.message,true));
  if(destination==="orders"&&me)loadOrders().catch(e=>notice(e.message,true));
@@ -58,6 +58,8 @@ function navigate(destination){
  if(destination==="payments")loadPayments().catch(e=>notice(e.message,true));
  if(destination==="wallet")loadWallet().catch(e=>notice(e.message,true));
  if(destination==="account"&&me)loadSessions().catch(e=>status("securityStatus",e.message,true));
+ if(destination==="help"){renderSupport();if(me)loadSupport().catch(e=>status("supportStatus",e.message,true))}
+ if(destination==="rehearsal"){renderRehearsal();if(me?.seller_status==="approved")loadRehearsal().catch(e=>status("rehearsalStatus",e.message,true))}
  if(destination==="notifications")loadNotifications().catch(e=>notice(e.message,true));
  window.scrollTo({top:0,behavior:"instant"})
 }
@@ -419,7 +421,7 @@ function accountView(){
  $("accountLabel").textContent=me?(me.display_name||me.shop):"Sign in";
  $("avatar").textContent=me?(me.display_name||me.shop).slice(0,1).toUpperCase():"V";
  $("accountForm").hidden=!!me;$("logout").hidden=!me;$("displayNameForm").hidden=!me;
- $("securityPanel").hidden=!me;
+ $("securityPanel").hidden=!me;renderSupport();renderRehearsal();
  $("updatesLink").hidden=!me;renderNotifications();renderSellerDashboard();renderPayments();renderWallet();
  $("studioGate").hidden=!!me;renderSellerAccess();recoveryState();$("cartGate").hidden=!!me;$("cartContent").hidden=!me;
  if(me){restoreCart();$("shopName").value=me.shop;$("shopBio").value=me.bio;$("displayName").value=me.display_name||""}
@@ -515,8 +517,9 @@ function renderNotifications(){
  else if(!accountUpdates.items.length)accountTarget.append(empty("No account updates yet."));
  else for(const n of accountUpdates.items){
   const row=node("article","update-item"+(!n.read_at?" unread":"")),info=node("div");
-  info.append(node("strong","",({security:"Security",seller:"Seller access",payout:"Demo payout"})[n.kind]||"Account update"),node("p","",n.message),node("p","muted",orderDate(n.created_at)));
+  info.append(node("strong","",({security:"Security",seller:"Seller access",payout:"Demo payout",support:"Help centre",rehearsal:"Seller checklist"})[n.kind]||"Account update"),node("p","",n.message),node("p","muted",orderDate(n.created_at)));
   const actions=node("div","update-actions");
+  if(n.kind==="support"||n.kind==="rehearsal")actions.append(button(n.kind==="support"?"Open Help":"Open checklist","secondary",()=>navigate(n.kind==="support"?"help":"rehearsal")));
   if(!n.read_at)actions.append(button("Mark read","text-button",()=>task("read-account"+n.id,async()=>{await api("account-updates/read",{id:n.id});await loadNotifications()},"globalStatus","Update marked as read.")));
   row.append(info,actions);accountTarget.append(row)
  }
@@ -545,6 +548,57 @@ async function loadNotifications(){
  try{const [result,account]=await request;if(session===token&&notificationRequest===request&&(JSON.stringify(result)!==JSON.stringify(notificationState)||JSON.stringify(account)!==JSON.stringify(accountUpdates))){notificationState=result;accountUpdates=account;renderNotifications()}}
  catch(e){if(session===token&&e.status===401&&e.message==="Sign in first"){await resetLocalAccount("Session ended. Please sign in again.");return}throw e}
  finally{if(notificationRequest===request)notificationRequest=null}
+}
+const rehearsalKeys={profile:"rehearsalProfile",business:"rehearsalBusiness",delivery:"rehearsalDelivery",returns:"rehearsalReturns",payout:"rehearsalPayout"};
+function clearLaunchViews(){
+ supportTickets=[];sellerRehearsal=null;
+ $("supportSubject").value="";$("supportMessage").value="";$("supportDemo").checked=false;
+ $("mySupportTickets").replaceChildren();$("rehearsalState").replaceChildren();$("rehearsalForm").hidden=true;$("supportContent").hidden=true;$("supportGate").hidden=false;
+ for(const id of [...Object.values(rehearsalKeys),"rehearsalDemo"])$(id).checked=false;
+ status("supportStatus","");status("rehearsalStatus","");
+}
+function renderSupport(){
+ $("supportGate").hidden=!!me;$("supportContent").hidden=!me;
+ const target=$("mySupportTickets");target.replaceChildren();
+ if(!me)return;
+ if(!supportTickets.length){target.append(empty("No demo tickets yet."));return}
+ for(const t of supportTickets){
+  const card=node("article","support-card");
+  card.append(node("strong","","#"+t.id+" · "+t.subject),node("p","muted",t.category+" · "+({open:"Awaiting owner",answered:"Owner replied",closed:"Closed"})[t.status]+" · "+orderDate(t.updated_at)));
+  for(const m of t.messages){
+   const bubble=node("div","support-message");
+   bubble.append(node("small","muted",(m.author==="owner"?"Owner":"You")+" · "+orderDate(m.created_at)),node("p","",m.message));card.append(bubble)
+  }
+  if(t.status==="answered"&&t.messages.length<19){
+   const form=node("form"),field=node("textarea");field.rows=3;field.maxLength=800;field.minLength=3;field.required=true;field.placeholder="Fictional follow-up only";field.setAttribute("aria-label","Follow-up message");
+   const send=node("button","secondary","Send follow-up");send.type="submit";
+   form.append(field,send);
+   form.onsubmit=e=>{e.preventDefault();if(!confirm("Confirm this reply contains fictional test details only."))return;task("support-reply",async()=>{const session=token;await api("support/reply",{id:t.id,message:field.value.trim(),demo_only:true});if(session===token)await loadSupport()},"supportStatus","Demo follow-up sent.")};
+   card.append(form)
+  }
+  target.append(card)
+ }
+}
+async function loadSupport(){
+ if(!me)return;const session=token;const result=await api("support");
+ if(session===token){supportTickets=result.items;renderSupport()}
+}
+function renderRehearsal(){
+ const target=$("rehearsalState");target.replaceChildren();$("rehearsalForm").hidden=true;
+ if(!me||me.seller_status!=="approved"){target.append(empty("Approved preview seller access is required."));return}
+ const r=sellerRehearsal;
+ if(r){
+  target.append(node("h2","",({submitted:"Awaiting owner review",reviewed:"Demo checklist reviewed",changes_requested:"Changes requested"})[r.status]),node("p","muted","Submitted "+orderDate(r.submitted_at)));
+  if(r.note)target.append(node("p","",r.note));
+  target.append(node("p","muted","This rehearsal is not identity or business verification."));
+  if(r.status!=="changes_requested")return;
+  $("rehearsalType").value=r.merchant_type
+ }else target.append(node("h2","","Practise onboarding"));
+ $("rehearsalForm").hidden=false
+}
+async function loadRehearsal(){
+ if(me?.seller_status!=="approved")return;const session=token;const result=await api("seller/rehearsal");
+ if(session===token){sellerRehearsal=result.rehearsal;renderRehearsal()}
 }
 function clearSecurity(){
  for(const id of ["revokePassword","changeCurrentPassword","changeNewPassword","changeConfirmPassword"])$(id).value="";
@@ -589,6 +643,16 @@ function setupInstall(){
  };
 }
 function bind(){
+ $("refreshHelp").onclick=()=>task("support-refresh",async()=>{requireAccount();await loadSupport()},"supportStatus","Tickets refreshed.");
+ $("supportForm").onsubmit=e=>{e.preventDefault();task("support-create",async()=>{
+  requireAccount();const session=token;await api("support",{category:$("supportCategory").value,subject:$("supportSubject").value.trim(),message:$("supportMessage").value.trim(),demo_only:$("supportDemo").checked});
+  if(session===token){$("supportForm").reset();await loadSupport()}
+ },"supportStatus","Demo ticket sent.")};
+ $("refreshRehearsal").onclick=()=>task("rehearsal-refresh",loadRehearsal,"rehearsalStatus","Checklist refreshed.");
+ $("rehearsalForm").onsubmit=e=>{e.preventDefault();task("rehearsal-submit",async()=>{
+  requireAccount();const session=token;await api("seller/rehearsal",{merchant_type:$("rehearsalType").value,checks:Object.keys(rehearsalKeys).filter(key=>$(rehearsalKeys[key]).checked),demo_only:$("rehearsalDemo").checked});
+  if(session===token){$("rehearsalForm").reset();await Promise.all([loadRehearsal(),loadNotifications()])}
+ },"rehearsalStatus","Fictional checklist submitted.")};
  $("refreshSessions").onclick=()=>task("sessions",loadSessions,"securityStatus","Sessions refreshed.");
  $("revokeSessionsForm").onsubmit=e=>{e.preventDefault();if(!confirm("Sign out every other session? Active live activity on this account will end."))return;task("security-action",async()=>{
   requireAccount();const session=token,password=$("revokePassword").value;$("revokePassword").value="";
