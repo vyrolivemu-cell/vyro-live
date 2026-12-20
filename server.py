@@ -1,4 +1,4 @@
-"""VYRO LIVE 17.0 — password-protected single-instance test service."""
+"""VYRO LIVE 18.0 — password-protected single-instance test service."""
 import csv, io, base64, hashlib, hmac, json, os, secrets, sqlite3, threading, time
 from contextlib import contextmanager
 from pathlib import Path
@@ -119,6 +119,36 @@ with db() as c:
     ):
         if column not in [r["name"] for r in c.execute("PRAGMA table_info(users)")]:
             c.execute(f"ALTER TABLE users ADD COLUMN {column} {definition}")
+    # Demo-only monetary records. No external provider, card data or bank information.
+    if "demo_payment_ref" not in [r["name"] for r in c.execute("PRAGMA table_info(orders)")]:
+        c.execute("ALTER TABLE orders ADD COLUMN demo_payment_ref TEXT")
+    c.execute("""CREATE TABLE IF NOT EXISTS demo_payments(
+        ref TEXT PRIMARY KEY, buyer INTEGER NOT NULL REFERENCES users(id),
+        request_key TEXT, checkout_id TEXT, amount INTEGER NOT NULL CHECK(amount>=0),
+        commission INTEGER NOT NULL CHECK(commission>=0 AND commission<=amount),
+        status TEXT NOT NULL CHECK(status IN ('simulated_success','simulated_declined','simulated_cancelled')),
+        origin TEXT NOT NULL CHECK(origin IN ('historical_demo','checkout_demo','legacy_api_demo')),
+        created_at INTEGER, UNIQUE(buyer,request_key))""")
+    c.execute("CREATE INDEX IF NOT EXISTS demo_payment_buyer ON demo_payments(buyer,created_at)")
+    c.execute("CREATE INDEX IF NOT EXISTS order_payment_ref ON orders(demo_payment_ref)")
+    c.execute("""CREATE TABLE IF NOT EXISTS demo_payouts(
+        ref TEXT PRIMARY KEY, seller INTEGER NOT NULL REFERENCES users(id),
+        request_key TEXT NOT NULL, amount INTEGER NOT NULL CHECK(amount>0),
+        status TEXT NOT NULL CHECK(status IN ('requested','simulated_completed','rejected')),
+        created_at INTEGER NOT NULL, decided_at INTEGER, UNIQUE(seller,request_key))""")
+    c.execute("CREATE UNIQUE INDEX IF NOT EXISTS demo_payout_one_pending ON demo_payouts(seller) WHERE status='requested'")
+    # Backfill historic orders by buyer/checkout, without altering amounts or order statuses.
+    # This records simulated order history, NOT evidence that real funds were ever captured.
+    for row in c.execute("""SELECT buyer,checkout_id,MIN(id) AS first_id,MIN(created_at) AS date,
+         SUM(amount) AS amount,SUM(commission) AS commission
+         FROM orders WHERE demo_payment_ref IS NULL GROUP BY buyer,
+         CASE WHEN checkout_id IS NULL OR checkout_id='' THEN 'order:'||id ELSE 'checkout:'||checkout_id END""").fetchall():
+        ref="D-H-"+str(row["first_id"])
+        c.execute("INSERT INTO demo_payments(ref,buyer,checkout_id,amount,commission,status,origin,created_at) VALUES(?,?,?,?,?,'simulated_success','historical_demo',?)",
+                  (ref,row["buyer"],row["checkout_id"],row["amount"],row["commission"],row["date"]))
+        if row["checkout_id"]:
+            c.execute("UPDATE orders SET demo_payment_ref=? WHERE buyer=? AND checkout_id=? AND demo_payment_ref IS NULL",(ref,row["buyer"],row["checkout_id"]))
+        else: c.execute("UPDATE orders SET demo_payment_ref=? WHERE id=?",(ref,row["first_id"]))
     c.execute("DELETE FROM sessions WHERE expires<=?", (int(time.time()),))
 
 class Problem(Exception):
@@ -470,6 +500,26 @@ def seller_reviews(c, seller):
         WHERE r.seller=? AND r.hidden=0 ORDER BY r.updated_at DESC,r.order_id DESC LIMIT 30""",(seller,))]
     return {**summary,"reviews":rows}
 
+def demo_ref(prefix):
+    return prefix+secrets.token_hex(12)
+
+def demo_payment_history(c, uid):
+    return [dict(r) for r in c.execute("""SELECT p.ref,p.status,p.origin,p.checkout_id,p.amount,p.commission,p.created_at,
+        (SELECT COUNT(*) FROM orders WHERE demo_payment_ref=p.ref) AS order_count
+        FROM demo_payments p WHERE p.buyer=? ORDER BY p.created_at DESC,p.rowid DESC LIMIT 100""",(uid,))]
+
+def demo_wallet(c, uid):
+    sales=dict(c.execute("""SELECT COALESCE(SUM(o.amount-o.commission),0) AS earned,
+        COALESCE(SUM(CASE WHEN o.delivery_status='delivered' THEN o.amount-o.commission ELSE 0 END),0) AS delivered
+        FROM orders o JOIN demo_payments p ON p.ref=o.demo_payment_ref
+        WHERE o.seller=? AND p.status='simulated_success'""",(uid,)).fetchone())
+    payout=dict(c.execute("""SELECT COALESCE(SUM(CASE WHEN status='requested' THEN amount ELSE 0 END),0) AS reserved,
+        COALESCE(SUM(CASE WHEN status='simulated_completed' THEN amount ELSE 0 END),0) AS completed
+        FROM demo_payouts WHERE seller=?""",(uid,)).fetchone())
+    return {**sales,**payout,"awaiting_delivery":sales["earned"]-sales["delivered"],
+            "available":sales["delivered"]-payout["reserved"]-payout["completed"],
+            "history":[dict(r) for r in c.execute("SELECT ref,amount,status,created_at,decided_at FROM demo_payouts WHERE seller=? ORDER BY created_at DESC,rowid DESC LIMIT 100",(uid,))]}
+
 def route(path, post, d, session):
     with db() as c:
         now=int(time.time())
@@ -569,6 +619,28 @@ def route(path, post, d, session):
         if path.startswith("/api/live/"): return live(path[10:],post,d,uid)
         if path=="/api/mine" and not post: return product_list(c,uid,uid)
         if path=="/api/seller-dashboard" and not post: return seller_dashboard(c,uid,now)
+        if path=="/api/payments" and not post:
+            return demo_payment_history(c,uid)
+        if path=="/api/wallet" and not post:
+            c.execute("BEGIN")
+            return demo_wallet(c,uid)
+        if path=="/api/payout/request" and post:
+            key=clean(d.get("key"),64,16)
+            require(re.fullmatch(r"[0-9a-f-]+",key),"Invalid payout request key")
+            amount=d.get("amount")
+            require(type(amount)==int and 0<amount<=10**14 and d.get("demo_only") is True,"Confirm a valid simulated payout amount")
+            c.execute("BEGIN IMMEDIATE")
+            require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0",(uid,)).fetchone(),"Account unavailable",403)
+            prior=c.execute("SELECT ref,amount,status FROM demo_payouts WHERE seller=? AND request_key=?",(uid,key)).fetchone()
+            if prior:
+                require(prior["amount"]==amount,"Payout request key already used with another amount",409)
+                return dict(prior)
+            wallet=demo_wallet(c,uid)
+            require(wallet["reserved"]==0,"A demo payout request is already pending",409)
+            require(amount<=wallet["available"],"Amount exceeds available delivered demo earnings",409)
+            ref=demo_ref("P-D-")
+            c.execute("INSERT INTO demo_payouts(ref,seller,request_key,amount,status,created_at) VALUES(?,?,?,?,'requested',?)",(ref,uid,key,amount,now))
+            return {"ref":ref,"amount":amount,"status":"requested"}
         if path=="/api/notifications" and not post:
             rows=[dict(r) for r in c.execute("""SELECT n.id,n.order_id,n.event,n.created_at,n.read_at,o.product
                 FROM notifications n JOIN orders o ON o.id=n.order_id WHERE n.uid=? ORDER BY n.id DESC LIMIT 50""",(uid,))]
@@ -670,7 +742,9 @@ def route(path, post, d, session):
             require(d.get("expected_price",p["price"])==p["price"],"Price changed. Refresh the marketplace before purchasing.",409)
             c.execute("UPDATE products SET stock=stock-1,revision=revision+1 WHERE id=?",(p["id"],))
             commission=(p["price"]*5+50)//100
-            order=c.execute("INSERT INTO orders(buyer,seller,product,amount,commission,created_at,quantity,unit_price) VALUES(?,?,?,?,?,?,1,?)",(uid,p["uid"],p["name"],p["price"],commission,now,p["price"])).lastrowid
+            ref=demo_ref("D-")
+            c.execute("INSERT INTO demo_payments(ref,buyer,amount,commission,status,origin,created_at) VALUES(?,?,?,?,'simulated_success','legacy_api_demo',?)",(ref,uid,p["price"],commission,now))
+            order=c.execute("INSERT INTO orders(buyer,seller,product,amount,commission,created_at,quantity,unit_price,demo_payment_ref) VALUES(?,?,?,?,?,?,1,?,?)",(uid,p["uid"],p["name"],p["price"],commission,now,p["price"],ref)).lastrowid
             c.execute("INSERT INTO order_events(order_id,status,created_at) VALUES(?,?,?)",(order,"placed",now))
             notify_order(c,p["uid"],order,"new_sale",now)
             return {"ok":True,"order":order,"amount":p["price"],"commission":commission}
@@ -690,7 +764,10 @@ def route(path, post, d, session):
             require(d.get("demo_only") is True,"Confirm that this is a simulated checkout")
             # Delivery information is explicitly fictional, not real customer information.
             recipient=clean(d.get("recipient"),80); address=clean(d.get("address"),180); area=clean(d.get("area"),80)
-            fingerprint=hashlib.sha256(json.dumps([lines,recipient,address,area],ensure_ascii=False).encode()).hexdigest()
+            scenario=d.get("scenario","success")
+            require(isinstance(scenario,str) and scenario in ("success","declined","cancelled"),"Select a valid demo payment outcome")
+            # Preserve the previous success fingerprint for safe retries across upgrades.
+            fingerprint=hashlib.sha256(json.dumps([lines,recipient,address,area]+([] if scenario=="success" else [scenario]),ensure_ascii=False).encode()).hexdigest()
             c.execute("BEGIN IMMEDIATE")
             require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0",(uid,)).fetchone(),"Account unavailable",403)
             prior=c.execute("SELECT fingerprint,receipt FROM checkouts WHERE uid=? AND request_key=?",(uid,key)).fetchone()
@@ -704,20 +781,31 @@ def route(path, post, d, session):
                 require(p["price"]==price,"A price changed. Refresh your cart and review before buying.",409)
                 require(p["stock"]>=qty,"Insufficient stock for "+p["name"]+". Refresh your cart.",409)
                 verified.append((p,qty))
+            ref=demo_ref("D-")
+            amount=sum(p["price"]*qty for p,qty in verified)
+            state="simulated_"+scenario
+            if scenario!="success":
+                # Test the unsuccessful payment without reserving stock or recording an order/commission.
+                result={"ok":False,"payment_ref":ref,"payment_status":state,"orders":[],"amount":amount,"commission":0}
+                c.execute("INSERT INTO demo_payments(ref,buyer,request_key,amount,commission,status,origin,created_at) VALUES(?,?,?,?,0,?,'checkout_demo',?)",(ref,uid,key,amount,state,now))
+                c.execute("INSERT INTO checkouts(uid,request_key,fingerprint,receipt) VALUES(?,?,?,?)",(uid,key,fingerprint,json.dumps(result)))
+                return result
             checkout_id=secrets.token_hex(8)
-            result={"ok":True,"checkout":checkout_id,"orders":[],"amount":0,"commission":0}
+            fee=sum((p["price"]*qty*5+50)//100 for p,qty in verified)
+            c.execute("INSERT INTO demo_payments(ref,buyer,request_key,checkout_id,amount,commission,status,origin,created_at) VALUES(?,?,?,?,?,?,'simulated_success','checkout_demo',?)",(ref,uid,key,checkout_id,amount,fee,now))
+            result={"ok":True,"checkout":checkout_id,"payment_ref":ref,"payment_status":state,"orders":[],"amount":0,"commission":0}
             for p,qty in verified:
                 amount=p["price"]*qty; commission=(amount*5+50)//100
                 c.execute("UPDATE products SET stock=stock-?,revision=revision+1 WHERE id=?",(qty,p["id"]))
-                oid=c.execute("""INSERT INTO orders(buyer,seller,product,amount,commission,created_at,quantity,unit_price,checkout_id,demo_recipient,demo_address,demo_area)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",(uid,p["uid"],p["name"],amount,commission,now,qty,p["price"],checkout_id,recipient,address,area)).lastrowid
+                oid=c.execute("""INSERT INTO orders(buyer,seller,product,amount,commission,created_at,quantity,unit_price,checkout_id,demo_recipient,demo_address,demo_area,demo_payment_ref)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",(uid,p["uid"],p["name"],amount,commission,now,qty,p["price"],checkout_id,recipient,address,area,ref)).lastrowid
                 c.execute("INSERT INTO order_events(order_id,status,created_at) VALUES(?,?,?)",(oid,"placed",now))
                 notify_order(c,p["uid"],oid,"new_sale",now)
                 result["orders"].append(oid);result["amount"]+=amount;result["commission"]+=commission
             c.execute("INSERT INTO checkouts(uid,request_key,fingerprint,receipt) VALUES(?,?,?,?)",(uid,key,fingerprint,json.dumps(result)))
             return result
         if path=="/api/orders" and not post:
-            rows=[dict(r) for r in c.execute("""SELECT o.id,o.product,o.amount,o.commission,o.created_at,o.delivery_status,o.updated_at,o.quantity,o.unit_price,o.checkout_id,o.demo_recipient,o.demo_address,o.demo_area,
+            rows=[dict(r) for r in c.execute("""SELECT o.id,o.product,o.amount,o.commission,o.created_at,o.delivery_status,o.updated_at,o.quantity,o.unit_price,o.checkout_id,o.demo_recipient,o.demo_address,o.demo_area,o.demo_payment_ref,
                 CASE WHEN o.seller=? THEN 'Sale' ELSE 'Purchase' END AS role,
                 COALESCE(pr.shop,'Seller '||o.seller) AS shop,
                 r.rating AS review_rating,r.comment AS review_comment,r.hidden AS review_hidden
@@ -807,18 +895,38 @@ def owner_overview():
         listings=[dict(r) for r in c.execute("""SELECT p.id,p.name,p.price,p.stock,p.hidden,p.paused,p.revision,p.category,p.description,p.uid AS seller,u.suspended,u.seller_status,
             COALESCE(pr.shop,'Seller '||p.uid) AS shop FROM products p JOIN users u ON u.id=p.uid
             LEFT JOIN profiles pr ON pr.uid=p.uid ORDER BY p.id DESC LIMIT 250""")]
-        orders=[dict(r) for r in c.execute("""SELECT id,buyer,seller,product,amount,commission,created_at,delivery_status,updated_at,quantity,unit_price,checkout_id
+        orders=[dict(r) for r in c.execute("""SELECT id,buyer,seller,product,amount,commission,created_at,delivery_status,updated_at,quantity,unit_price,checkout_id,demo_payment_ref
             FROM orders ORDER BY id DESC LIMIT 250""")]
         reviews=[dict(r) for r in c.execute("""SELECT r.order_id,r.rating,r.comment,r.hidden,r.updated_at,r.seller,o.product,
             COALESCE(pr.shop,'Seller '||r.seller) AS shop
             FROM reviews r JOIN orders o ON o.id=r.order_id LEFT JOIN profiles pr ON pr.uid=r.seller ORDER BY r.updated_at DESC,r.order_id DESC LIMIT 250""")]
+        payments=[dict(r) for r in c.execute("""SELECT p.ref,p.buyer,p.checkout_id,p.amount,p.commission,p.status,p.origin,p.created_at,
+            (SELECT COUNT(*) FROM orders WHERE demo_payment_ref=p.ref) AS order_count
+            FROM demo_payments p ORDER BY p.created_at DESC,p.rowid DESC LIMIT 250""")]
+        payouts=[dict(r) for r in c.execute("""SELECT p.ref,p.seller,p.amount,p.status,p.created_at,p.decided_at,u.suspended,
+            COALESCE(pr.shop,'Seller '||p.seller) AS shop
+            FROM demo_payouts p JOIN users u ON u.id=p.seller LEFT JOIN profiles pr ON pr.uid=p.seller
+            ORDER BY CASE WHEN p.status='requested' THEN 0 ELSE 1 END,p.created_at DESC,p.rowid DESC LIMIT 250""")]
+        payment_totals=dict(c.execute("""SELECT
+            COUNT(CASE WHEN status='simulated_success' THEN 1 END) AS successes,
+            COUNT(CASE WHEN status='simulated_declined' THEN 1 END) AS declined,
+            COUNT(CASE WHEN status='simulated_cancelled' THEN 1 END) AS cancelled,
+            COALESCE(SUM(CASE WHEN status='simulated_success' THEN amount ELSE 0 END),0) AS gross,
+            COALESCE(SUM(CASE WHEN status='simulated_success' THEN commission ELSE 0 END),0) AS commission
+            FROM demo_payments""").fetchone())
+        payout_totals=dict(c.execute("""SELECT COUNT(CASE WHEN status='requested' THEN 1 END) AS pending,
+            COALESCE(SUM(CASE WHEN status='requested' THEN amount ELSE 0 END),0) AS reserved,
+            COALESCE(SUM(CASE WHEN status='simulated_completed' THEN amount ELSE 0 END),0) AS completed FROM demo_payouts""").fetchone())
+        delivered=c.execute("SELECT COALESCE(SUM(amount-commission),0) FROM orders WHERE delivery_status='delivered'").fetchone()[0]
+        payout_totals["available"]=delivered-payout_totals["reserved"]-payout_totals["completed"]
+        payout_totals["awaiting_delivery"]=sums["gross"]-sums["commission"]-delivered
         audit=[dict(r) for r in c.execute("SELECT id,action,target,created_at FROM owner_audit ORDER BY id DESC LIMIT 100")]
         storage=dict(c.execute("SELECT identifier,created_at FROM storage_meta WHERE id=1").fetchone())
     with lock:
         prune_rooms()
         active=[{"id":rid,"title":r["title"],"seller":r["owner"],"shop":r["shop"],"product":r["product"],"viewers":len(r["members"])} for rid,r in rooms.items()]
     return {"metrics":{**sums,**counts,"seller_share":sums["gross"]-sums["commission"],"live":len(active),
-        "viewers":sum(x["viewers"] for x in active)},"users":users,"applications":applications,"listings":listings,"orders":orders,"broadcasts":active,"audit":audit,"reviews":reviews,
+        "viewers":sum(x["viewers"] for x in active)},"users":users,"applications":applications,"listings":listings,"orders":orders,"broadcasts":active,"audit":audit,"reviews":reviews,"payments":payments,"payouts":payouts,"paymentTotals":payment_totals,"payoutTotals":payout_totals,
         "relayConfigured":CF_READY or (not CF_REQUESTED and bool(TURN)),"relayProvider":"Cloudflare" if CF_READY else ("Custom TURN" if TURN and not CF_REQUESTED else ""),"relaySettingsError":CF_REQUESTED and not CF_READY,"databaseDirectory":str(DB.parent),"storage":storage,"limit":250}
 
 def csv_cell(value):
@@ -846,6 +954,28 @@ def owner_route(path,post,d,token):
         return {"ok":True}
     if path=="overview" and not post: return owner_overview()
     if path=="export" and not post: return owner_export()
+    if path=="payout" and post:
+        ref=clean(d.get("ref"),80);action=d.get("action")
+        require(action in ("complete","reject") and d.get("demo_only") is True,"Invalid demo payout action")
+        with db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row=c.execute("SELECT p.*,u.suspended FROM demo_payouts p JOIN users u ON u.id=p.seller WHERE p.ref=?",(ref,)).fetchone()
+            require(row,"Payout request not found",404)
+            require(row["status"]=="requested","Payout already decided. Refresh the dashboard.",409)
+            if action=="complete":
+                require(not row["suspended"],"Restore suspended account or reject this demo payout",409)
+                require(demo_wallet(c,row["seller"])["available"]>=0,"Demo earnings balance is inconsistent",409)
+            c.execute("UPDATE demo_payouts SET status=?,decided_at=? WHERE ref=?",("simulated_completed" if action=="complete" else "rejected",int(time.time()),ref))
+            owner_audit(c,"Demo payout "+action,ref)
+        return {"ok":True}
+    if path=="payment-export" and not post:
+        out=io.StringIO(newline="");writer=csv.writer(out)
+        writer.writerow(["Demo payment reference","Buyer ID","Status","Source","Attempted amount MUR","Demo commission MUR","Checkout","Date UTC"])
+        with db() as c:
+            for r in c.execute("SELECT * FROM demo_payments ORDER BY created_at DESC,rowid DESC LIMIT 10000"):
+                writer.writerow([csv_cell(r["ref"]),r["buyer"],r["status"],r["origin"],f'{r["amount"]/100:.2f}',f'{r["commission"]/100:.2f}',csv_cell(r["checkout_id"] or ""),datetime.fromtimestamp(r["created_at"],timezone.utc).isoformat() if r["created_at"] else ""])
+            owner_audit(c,"Export demo payments","Latest 10000 payment attempts")
+        return ("text/csv; charset=utf-8",out.getvalue().encode("utf-8-sig"))
     if path=="account" and post:
         uid=d.get("id"); state=d.get("suspended")
         require(type(uid)==int and uid>0 and type(state)==bool,"Invalid account action")
@@ -952,5 +1082,5 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(500,{"error":"Server error. Try again."})
 if __name__=="__main__":
     port=int(os.environ.get("PORT","8000"))
-    print(f"VYRO LIVE 17.0 private test listening on {port}",flush=True)
+    print(f"VYRO LIVE 18.0 private test listening on {port}",flush=True)
     ThreadingHTTPServer(("0.0.0.0",port),Handler).serve_forever()

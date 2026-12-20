@@ -10,7 +10,7 @@ function label(text,cls=""){return el("span","pill "+cls,text)}
 function msg(text,error=false){const e=$("ownerNotice");e.textContent=text;e.classList.toggle("error",error);e.hidden=!text}
 function showGate(message=""){
  ownerToken="";snapshot=null;
- for(const id of ["ownerOrders","ownerUsers","ownerListings","ownerBroadcasts","ownerAudit","ownerReviews","ownerApplications"])$(id).replaceChildren();
+ for(const id of ["ownerOrders","ownerUsers","ownerListings","ownerBroadcasts","ownerAudit","ownerReviews","ownerApplications","ownerPayments","ownerPayouts"])$(id).replaceChildren();
  $("ownerDashboard").hidden=true;$("ownerLogout").hidden=true;$("ownerGate").hidden=false;$("ownerPassword").value="";
  if(message)msg(message,true);else msg("")
 }
@@ -58,6 +58,28 @@ function renderOrders(){
  "#"+o.id,date(o.created_at),longText(o.product+" × "+(o.quantity||1)),"#"+o.buyer,"#"+o.seller,money(o.amount),money(o.commission),money(o.amount-o.commission),label(({placed:"Placed",confirmed:"Confirmed",packed:"Packed",dispatched:"Dispatched",delivered:"Delivered"})[o.delivery_status]||"Placed","amber")
  ]);
  table("ownerOrders",["Order","Date (MU)","Product","Buyer ID","Seller ID","Gross","Commission","Seller share","Delivery (demo)"],rows,"No matching demo orders.")
+}
+const demoPaymentNames={simulated_success:"Successful demo",simulated_declined:"Declined demo",simulated_cancelled:"Cancelled demo"};
+const demoPayoutNames={requested:"Requested",simulated_completed:"Completed demo",rejected:"Rejected"};
+function renderPayments(){
+ if(!snapshot)return;
+ const q=$("paymentSearch").value.trim().toLowerCase();
+ const rows=(snapshot.payments||[]).filter(p=>[p.ref,p.buyer,p.status,p.checkout_id,demoPaymentNames[p.status]].some(v=>String(v??"").toLowerCase().includes(q))).map(p=>[
+ longText(p.ref),date(p.created_at),"#"+p.buyer,label(demoPaymentNames[p.status]||p.status,p.status==="simulated_success"?"green":"amber"),p.origin==="historical_demo"?"Imported history":"Demo attempt",money(p.amount),money(p.commission),number(p.order_count),longText(p.checkout_id||"—")]);
+ table("ownerPayments",["Reference","Time (MU)","Buyer","Status","Source","Attempted amount","Commission","Orders","Checkout"],rows,"No matching demo payments.")
+}
+function renderPayouts(){
+ if(!snapshot)return;
+ const q=$("payoutSearch").value.trim().toLowerCase();
+ const rows=(snapshot.payouts||[]).filter(p=>[p.ref,p.seller,p.shop,p.status,demoPayoutNames[p.status]].some(v=>String(v??"").toLowerCase().includes(q))).map(p=>{
+ const actions=el("div","seller-owner-actions");
+ if(p.status==="requested"){
+ if(!p.suspended)actions.append(action("Complete demo",false,()=>moderation("payout",{ref:p.ref,action:"complete",demo_only:true},"Record "+money(p.amount)+" as completed in the demo ledger? No funds will be transferred.","Demo payout completed.")));
+ actions.append(action("Reject",true,()=>moderation("payout",{ref:p.ref,action:"reject",demo_only:true},"Reject this request and release the demo balance?","Demo payout rejected.")))
+ }
+ return [longText(p.ref),longText(p.shop+" (#"+p.seller+")"),date(p.created_at),money(p.amount),label(demoPayoutNames[p.status]||p.status,p.status==="simulated_completed"?"green":"amber"),date(p.decided_at),actions]
+ });
+ table("ownerPayouts",["Reference","Shop","Requested (MU)","Amount","Status","Decided","Action"],rows,"No matching demo payout requests.")
 }
 function renderUsers(){
  if(!snapshot)return;
@@ -119,7 +141,13 @@ function render(){
  txt("splitSellerValue",money(m.seller_share));txt("splitVyroValue",money(m.commission));
  txt("relayStatus",snapshot.relaySettingsError?"Check settings":snapshot.relayConfigured?((snapshot.relayProvider||"TURN")+" · configured, unverified"):"Not configured");$("relayStatus").className="pill "+(snapshot.relayConfigured?"green":"amber");
  txt("dbPath","SQLite · "+snapshot.databaseDirectory);txt("storageId",snapshot.storage.identifier);txt("storageDate",date(snapshot.storage.created_at));
- txt("pendingSellers",number(m.pending_sellers));renderApplications();renderOrders();renderUsers();renderListings();renderBroadcasts();renderReviews();renderAudit();
+ const pm=snapshot.paymentTotals,po=snapshot.payoutTotals;
+ if(pm&&po){
+ txt("paymentGross",money(pm.gross));txt("paymentFees",money(pm.commission));txt("paymentCounts",number(pm.successes)+" / "+number(pm.declined)+" / "+number(pm.cancelled));
+ txt("paymentCheck",pm.gross===m.gross&&pm.commission===m.commission?"Matches":"Check discrepancy");
+ txt("payoutAvailable",money(po.available));txt("payoutAwaiting",money(po.awaiting_delivery));txt("payoutReserved",money(po.reserved));txt("payoutCompleted",money(po.completed));txt("pendingPayoutCount",number(po.pending));
+ }
+ renderPayments();renderPayouts();txt("pendingSellers",number(m.pending_sellers));renderApplications();renderOrders();renderUsers();renderListings();renderBroadcasts();renderReviews();renderAudit();
 }
 async function refresh(){snapshot=await api("overview");render()}
 async function unlock(){
@@ -135,10 +163,10 @@ function switchTab(id){
  for(const x of document.querySelectorAll(".manage-section"))x.hidden=x.id!==id;
  for(const b of document.querySelectorAll("[data-section]")){if(b.dataset.section===id)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current")}
 }
-async function csvExport(){
+async function csvExport(payments=false){
  await run(async()=>{
-  const blob=await api("export",undefined,true);
-  const url=URL.createObjectURL(blob),a=el("a");a.href=url;a.download="VYRO-LIVE-demo-transactions.csv";document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  const blob=await api(payments?"payment-export":"export",undefined,true);
+  const url=URL.createObjectURL(blob),a=el("a");a.href=url;a.download=payments?"VYRO-LIVE-demo-payments.csv":"VYRO-LIVE-demo-transactions.csv";document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
   await refresh()
  },"Demo transaction CSV prepared.")
 }
@@ -146,7 +174,7 @@ document.addEventListener("DOMContentLoaded",async()=>{
  $("ownerLogin").onsubmit=e=>{e.preventDefault();unlock()};
  $("ownerLogout").onclick=()=>run(async()=>{try{await api("logout",{})}finally{showGate()}},"Owner dashboard locked.");
  $("reloadOwner").onclick=()=>run(refresh,"Dashboard refreshed.");
- $("downloadCsv").onclick=csvExport;
+ $("downloadCsv").onclick=()=>csvExport(false);$("downloadPayments").onclick=()=>csvExport(true);$("paymentSearch").oninput=renderPayments;$("payoutSearch").oninput=renderPayouts;
  $("orderSearch").oninput=renderOrders;$("userSearch").oninput=renderUsers;$("listingSearch").oninput=renderListings;$("sellerSearch").oninput=renderApplications;
  document.querySelectorAll("[data-section]").forEach(b=>b.onclick=()=>switchTab(b.dataset.section));
  try{const result=await api("status");$("ownerSetup").hidden=result.configured;$("ownerLoginButton").disabled=!result.configured}

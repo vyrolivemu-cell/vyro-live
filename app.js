@@ -2,6 +2,7 @@
 const $=id=>document.getElementById(id);
 const currency=new Intl.NumberFormat("en-MU",{minimumFractionDigits:2,maximumFractionDigits:2});
 const money=n=>"Rs "+currency.format(Number(n)/100);
+let paymentHistory=[],walletState=null,pendingPayout=null;
 let sellerStats=null,stockProduct=null,reviewOrder=null,notificationState={items:[],unread:0},notificationRequest=null,detailVersion=0;
 let editedProduct=null,orderFilter="all",editPhoto="",editPhotoBusy=false,editPhotoVersion=0;
 const categories=["Electronics","Fashion","Beauty","Home & Living","Sports & Outdoors","Food & Grocery","Kids & Baby","Other"];
@@ -10,7 +11,7 @@ let cart=[],pendingCheckout=null,cartLoaded=false;
 let token="",me=null,products=[],myProducts=[],orders=[],filter="all",page="discover",photo="",photoBusy=false,photoVersion=0,pending=new Set();
 try{token=sessionStorage.getItem("vyro10-session")||""}catch{}
 function setToken(t){
- if(token!==t){clearRecovery();activeShop=null;shopState=null;shopDirectory=[];categoryProducts=null;cart=[];pendingCheckout=null;cartLoaded=false;sellerStats=null;notificationState={items:[],unread:0};stockProduct=null;reviewOrder=null;try{sessionStorage.removeItem("vyro12-cart")}catch{}}
+ if(token!==t){paymentHistory=[];walletState=null;pendingPayout=null;status("payoutStatus","");try{sessionStorage.removeItem("vyro18-payout")}catch{};clearRecovery();activeShop=null;shopState=null;shopDirectory=[];categoryProducts=null;cart=[];pendingCheckout=null;cartLoaded=false;sellerStats=null;notificationState={items:[],unread:0};stockProduct=null;reviewOrder=null;try{sessionStorage.removeItem("vyro12-cart")}catch{}}
  token=t;try{if(t)sessionStorage.setItem("vyro10-session",t);else sessionStorage.removeItem("vyro10-session")}catch{}
 }
 function restoreCart(){
@@ -43,12 +44,14 @@ function navigate(destination){
  page=destination;
  for(const section of document.querySelectorAll(".view"))section.hidden=section.id!==destination;
  for(const b of document.querySelectorAll("[data-nav]")){if(b.dataset.nav===destination)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current")}
- $("desktopTitle").textContent={discover:"Explore",live:"Live",studio:"Studio",orders:"Orders",account:"Account",cart:"Cart",notifications:"Order updates",shops:"Shops",storefront:"Shop"}[destination];
+ $("desktopTitle").textContent={discover:"Explore",live:"Live",studio:"Studio",orders:"Orders",account:"Account",cart:"Cart",notifications:"Order updates",shops:"Shops",storefront:"Shop",payments:"Payment history",wallet:"Demo earnings & payouts"}[destination];
  if(destination==="cart"){renderCart();if(me&&!pendingCheckout)loadProducts().catch(e=>notice(e.message,true))}
  if(destination==="live")listLive().catch(e=>notice(e.message,true));
  if(destination==="orders"&&me)loadOrders().catch(e=>notice(e.message,true));
  if(destination==="studio"&&me)refreshSellerAccess().catch(e=>notice(e.message,true));
  if(destination==="shops")loadShops().catch(e=>notice(e.message,true));
+ if(destination==="payments")loadPayments().catch(e=>notice(e.message,true));
+ if(destination==="wallet")loadWallet().catch(e=>notice(e.message,true));
  if(destination==="notifications")loadNotifications().catch(e=>notice(e.message,true));
  window.scrollTo({top:0,behavior:"instant"})
 }
@@ -195,13 +198,13 @@ function totals(){
 }
 async function loadOrders(){
  if(!me){$("orderList").replaceChildren(empty("Sign in to view your transactions."));return}
- orders=await api("orders");totals();renderOrders();
+ const session=token;const result=await api("orders");if(session!==token)return;orders=result;totals();renderOrders();
 }
 function renderOrders(){
  const q=$("orderQuery").value.trim().toLowerCase(),state=$("orderStatusFilter").value;
  const filtered=orders.filter(o=>(orderFilter==="all"||o.role===orderFilter)&&
  (state==="all"||(state==="outstanding"?o.delivery_status!=="delivered":o.delivery_status===state))&&
- [o.product,o.id,o.checkout_id,o.shop].some(v=>String(v??"").toLowerCase().includes(q)));
+ [o.product,o.id,o.checkout_id,o.demo_payment_ref,o.shop].some(v=>String(v??"").toLowerCase().includes(q)));
  $("orderList").replaceChildren(...(filtered.length?filtered.map(o=>{
  const line=node("div","order"),left=node("div"),right=node("div","amount",money(o.amount));
  left.append(node("strong","",o.product),node("p","muted",o.role+" · Demo order #"+o.id),node("p","muted",(o.quantity||1)+" × "+money(o.unit_price??o.amount)),node("p","muted","VYRO commission "+money(o.commission)));
@@ -209,6 +212,7 @@ function renderOrders(){
  const detail=node("div","order-detail");
  detail.append(node("span","delivery-pill",deliveryNames[o.delivery_status]||"Order placed"),node("p","muted","Shop: "+o.shop+" · "+orderDate(o.created_at)));
  if(o.checkout_id)detail.append(node("p","muted","Checkout "+o.checkout_id));
+ if(o.demo_payment_ref)detail.append(node("p","payment-reference","Demo payment: "+o.demo_payment_ref));
  if(o.demo_recipient)detail.append(node("p","demo-address","Fictional delivery: "+o.demo_recipient+" · "+o.demo_address+" · "+o.demo_area));
  const progress=node("ol","delivery-progress");const current=deliverySteps.indexOf(o.delivery_status);
  deliverySteps.forEach((step,i)=>{const item=node("li",i<=current?"reached":"",deliveryNames[step]);if(i===current)item.setAttribute("aria-current","step");progress.append(item)});detail.append(progress);
@@ -278,8 +282,9 @@ function renderCart(){
  }
  $("cartTotal").textContent=money(total);$("deliveryFields").hidden=!!pendingCheckout;
  $("deliveryFields").querySelectorAll("input").forEach(el=>el.disabled=!!pendingCheckout);
+ $("paymentChoice").hidden=!!pendingCheckout;$("paymentScenario").disabled=!!pendingCheckout;
  $("checkoutButton").disabled=!me||(!pendingCheckout&&!valid)||pending.has("checkout");
- $("checkoutButton").textContent=pendingCheckout?"Retry same demo checkout":"Place demo order";
+ $("checkoutButton").textContent=pendingCheckout?"Retry same demo payment":"Simulate payment";
  if(pendingCheckout&&!pending.has("checkout"))status("checkoutStatus","A checkout is awaiting confirmation. Retry the same request to avoid duplicate orders.",true);
 }
 async function checkout(){
@@ -290,26 +295,79 @@ async function checkout(){
  if(!$("checkoutForm").reportValidity())return;
  if(!cart.length)throw Error("Your cart is empty.");
  const items=cart.map(row=>{const p=products.find(x=>x.id===row.id);if(!p||p.price!==row.price||p.stock<row.quantity||p.seller===me.id)throw Error("Review changed prices and stock first.");return {id:row.id,quantity:row.quantity,expected_price:row.price}});
- pendingCheckout={key:freshKey(),items,recipient:$("recipient").value.trim(),address:$("address").value.trim(),area:$("area").value.trim(),demo_only:true};saveCart();
+ pendingCheckout={key:freshKey(),items,recipient:$("recipient").value.trim(),address:$("address").value.trim(),area:$("area").value.trim(),demo_only:true,scenario:$("paymentScenario").value};saveCart();
  }
- pending.add("checkout");renderCart();status("checkoutStatus","Recording demo order…");
+ pending.add("checkout");renderCart();status("checkoutStatus","Processing simulated payment…");
  let result;
  try{result=await api("checkout",pendingCheckout)}catch(e){
  if(e.status>=400&&e.status<500){pendingCheckout=null;saveCart();await loadProducts().catch(()=>{});}
  throw e
  }
- cart=[];pendingCheckout=null;saveCart();orderFilter="all";updateOrderFilters();$("orderStatusFilter").value="all";$("orderQuery").value="";$("demoConfirm").checked=false;status("checkoutStatus","Order recorded.");
- try{await Promise.all([loadProducts(),loadMine(),loadOrders(),loadSellerDashboard().catch(()=>{}),loadNotifications().catch(()=>{})]);navigate("orders");notice("Demo checkout recorded: "+money(result.amount)+" · "+result.orders.length+" order(s). No money collected.")}
+ if(result.ok===false){
+ pendingCheckout=null;saveCart();$("paymentScenario").value="success";
+ status("checkoutStatus",(result.payment_status==="simulated_cancelled"?"Demo payment cancelled.":"Demo payment declined.")+" Your cart is unchanged. No order or commission recorded. Try another simulated payment.",true);
+ await loadPayments().catch(()=>{});return
+ }
+ cart=[];pendingCheckout=null;saveCart();$("paymentScenario").value="success";orderFilter="all";updateOrderFilters();$("orderStatusFilter").value="all";$("orderQuery").value="";$("demoConfirm").checked=false;status("checkoutStatus","Order recorded.");
+ try{await Promise.all([loadProducts(),loadMine(),loadOrders(),loadSellerDashboard().catch(()=>{}),loadNotifications().catch(()=>{}),loadPayments().catch(()=>{})]);navigate("orders");notice("Demo payment successful: "+money(result.amount)+" · "+result.orders.length+" order(s). No money collected.")}
  catch{navigate("orders");notice("Demo checkout recorded. Refresh Orders to view it.")}
  }catch(e){status("checkoutStatus",e.message,true)}
  finally{pending.delete("checkout");renderCart()}
+}
+const paymentNames={simulated_success:"Successful demo",simulated_declined:"Declined demo",simulated_cancelled:"Cancelled demo"};
+const payoutNames={requested:"Awaiting owner action",simulated_completed:"Demo payout completed",rejected:"Rejected · balance released"};
+function renderPayments(){
+ const list=paymentHistory.filter(p=>$("paymentFilter").value==="all"||p.status===$("paymentFilter").value);
+ const target=$("paymentList");target.replaceChildren();
+ if(!me){target.append(empty("Sign in to view your payment history."));return}
+ if(!list.length){target.append(empty("No matching demo payments."));return}
+ for(const p of list){
+ const item=node("article","finance-record"),head=node("div","finance-record-head");
+ head.append(node("strong","",money(p.amount)),node("span","finance-status "+(p.status==="simulated_success"?"success":"unsuccessful"),paymentNames[p.status]||p.status));
+ item.append(head,node("p","payment-reference",p.ref),node("p","muted",orderDate(p.created_at)+" · "+(p.origin==="historical_demo"?"Imported demo order history":"Simulated payment attempt")),node("p","muted",p.order_count+" order line(s) · No money collected"));
+ if(p.checkout_id)item.append(node("p","muted","Checkout "+p.checkout_id));
+ target.append(item)
+ }
+}
+async function loadPayments(){if(!me){paymentHistory=[];renderPayments();return}const session=token;const result=await api("payments");if(session!==token)return;paymentHistory=result;renderPayments()}
+function restorePayout(){if(pendingPayout||!me)return;try{const x=JSON.parse(sessionStorage.getItem("vyro18-payout")||"null");if(x?.uid===me.id&&x.request&&typeof x.request.key==="string"&&Number.isSafeInteger(x.request.amount))pendingPayout=x.request}catch{}}
+function savePayout(){try{if(me&&pendingPayout)sessionStorage.setItem("vyro18-payout",JSON.stringify({uid:me.id,request:pendingPayout}));else sessionStorage.removeItem("vyro18-payout")}catch{}}
+function renderWallet(){
+ $("walletGate").hidden=!!me;$("walletContent").hidden=!me;
+ const w=walletState;
+ $("walletAvailable").textContent=money(w?.available||0);$("walletEarned").textContent=money(w?.earned||0);
+ $("walletDelivery").textContent=money(w?.awaiting_delivery||0);$("walletReserved").textContent=money(w?.reserved||0);$("walletCompleted").textContent=money(w?.completed||0);
+ const btn=$("requestPayout");btn.disabled=!me||pending.has("payout")||(!pendingPayout&&(!w||w.available<=0||w.reserved>0));
+ btn.textContent=pendingPayout?"Retry same demo payout request":"Request demo payout";
+ const list=$("payoutList");list.replaceChildren();
+ if(!w?.history?.length){list.append(empty("No demo payout history yet."));return}
+ for(const p of w.history){const item=node("article","finance-record"),head=node("div","finance-record-head");head.append(node("strong","",money(p.amount)),node("span","finance-status "+(p.status==="simulated_completed"?"success":"unsuccessful"),payoutNames[p.status]||p.status));item.append(head,node("p","payment-reference",p.ref),node("p","muted","Requested "+orderDate(p.created_at)));if(p.decided_at)item.append(node("p","muted","Decided "+orderDate(p.decided_at)));list.append(item)}
+}
+async function loadWallet(){if(!me){walletState=null;renderWallet();return}const session=token;restorePayout();const w=await api("wallet");if(session!==token)return;walletState=w;renderWallet()}
+async function requestDemoPayout(){
+ if(pending.has("payout"))return;
+ try{
+ requireAccount();
+ if(!pendingPayout){
+ const available=walletState?.available||0;if(available<=0||walletState.reserved>0)throw Error("Refresh to check your available demo balance.");
+ if(!confirm("Request a simulated payout of "+money(available)+"? No real money will be transferred."))return;
+ pendingPayout={key:freshKey(),amount:available,demo_only:true};savePayout()
+ }
+ const session=token;pending.add("payout");renderWallet();status("payoutStatus","Recording demo payout request…");
+ let result;
+ try{result=await api("payout/request",pendingPayout)}catch(e){if(session!==token)return;if(e.status>=400&&e.status<500){pendingPayout=null;savePayout();await loadWallet().catch(()=>{})}throw e}
+ if(session!==token)return;
+ pendingPayout=null;savePayout();status("payoutStatus",(payoutNames[result.status]||result.status)+": "+money(result.amount)+". No real transfer.");
+ await loadWallet()
+ }catch(e){status("payoutStatus",e.message,true)}
+ finally{pending.delete("payout");renderWallet()}
 }
 function accountView(){
  $("accountState").textContent=me?"Signed in as "+me.email:"Create your free account";
  $("accountLabel").textContent=me?(me.display_name||me.shop):"Sign in";
  $("avatar").textContent=me?(me.display_name||me.shop).slice(0,1).toUpperCase():"V";
  $("accountForm").hidden=!!me;$("logout").hidden=!me;$("displayNameForm").hidden=!me;
- $("updatesLink").hidden=!me;renderNotifications();renderSellerDashboard();
+ $("updatesLink").hidden=!me;renderNotifications();renderSellerDashboard();renderPayments();renderWallet();
  $("studioGate").hidden=!!me;renderSellerAccess();recoveryState();$("cartGate").hidden=!!me;$("cartContent").hidden=!me;
  if(me){restoreCart();$("shopName").value=me.shop;$("shopBio").value=me.bio;$("displayName").value=me.display_name||""}
  renderCart();
@@ -423,6 +481,10 @@ async function loadNotifications(){
  finally{if(notificationRequest===request)notificationRequest=null}
 }
 function bind(){
+ $("paymentFilter").onchange=renderPayments;
+ $("refreshPayments").onclick=()=>task("payment-refresh",loadPayments,"globalStatus","Demo payments refreshed.");
+ $("refreshWallet").onclick=()=>task("wallet-refresh",loadWallet,"globalStatus","Demo balances refreshed.");
+ $("requestPayout").onclick=requestDemoPayout;
  $("salesPeriod").onchange=renderSellerDashboard;
  $("refreshSeller").onclick=()=>task("seller-dashboard",async()=>{await Promise.all([loadSellerDashboard(),loadMine(),loadOrders()])},"sellerDashboardStatus","Sales and inventory refreshed.");
  $("inventorySearch").oninput=renderInventory;$("inventoryFilter").onchange=renderInventory;

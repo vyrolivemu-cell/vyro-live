@@ -1,24 +1,78 @@
-VYRO LIVE 17.0 — Seller approval, shops, categories and account recovery
+VYRO LIVE 18.0 — Demo payment ledger and seller payout preparation
 20 December 2026 | PRIVATE TEST ONLY | Mauritius, MUR
 
-DEPLOY V17
-1. End any active test broadcast and leave the broadcast on your phone.
-2. Extract the new ZIP into a NEW folder named VYRO17 (not VYRO16).
-   Open this README.txt and confirm its first line says VYRO LIVE 17.0.
-   Upload all 11 source files to:
+DEPLOY V18
+1. End active test broadcasts. Leave the broadcast on your phone.
+2. Extract this NEW ZIP into a NEW folder named VYRO18 (not VYRO17).
+   Open README.txt to confirm its first line says VYRO LIVE 18.0.
+   Upload all 11 source files inside to:
    https://github.com/vyrolivemu-cell/vyro-live/upload/main
-   Commit to main: VYRO LIVE Version 17.0 upgrade.
-3. Wait for the green Live status in Render, then press Ctrl+F5 on the laptop.
-   https://vyro-live-2lvj.onrender.com/
-   Confirm "Private preview 17.0" in the sidebar or "17.0" on your phone.
-4. Keep the existing environment variables, preview and owner passwords,
-   Cloudflare TURN credentials, VYRO_DB and 1 GB /data persistent disk.
-   NEVER upload secrets, recovery codes, customer information or the database.
-5. Check owner dashboard: database ID and all sales, reviews, and accounts
-   should match the previous version. Preserve your V16 ZIP and back up your
-   database securely before upgrading. Additive migration preserves existing
-   sellers with listings or sales as approved demo sellers (not verified).
-   New accounts are buyers by default. No actual payments are enabled.
+   Commit to main: VYRO LIVE 18.0 upgrade.
+3. Wait for the green Live status in Render. Press Ctrl+F5 on the laptop.
+   On your phone, reopen https://vyro-live-2lvj.onrender.com/?v=18
+   Confirm version 18.0.
+4. Keep the existing environment variables, owner/preview passwords,
+   Cloudflare TURN credentials, VYRO_DB and 1 GB /data disk.
+   Never upload passwords, recovery codes, credentials or the database.
+5. Verify database ID, accounts, seller approvals, products, orders, stock
+   and reviews. Retain the previous ZIP and back up the database privately.
+   Migration adds demo payment references and two tables; old orders and
+   checkouts are preserved. Prior orders are imported as HISTORICAL DEMO
+   payment records, not proof of actual money collection.
+
+PHASE 18 — PAYMENT TEST
+- Owner: unlock the existing dashboard. Open Demo payments. Existing demo
+  sales, e.g. Rs 4,000 and Rs 200 commission, should match the transaction
+  ledger if no other sales have been made. The CSV exports simulated records,
+  not merchant or bank statements.
+- Buyer: add a product owned by ANOTHER seller to the cart. Enter only
+  fictional delivery details and tick the demo confirmation. Choose
+  "Simulate declined payment" and tap Simulate payment. The cart stays
+  intact. No new order, stock change or commission; the failed attempt is
+  recorded in Payment history. Test "Simulate cancellation" similarly.
+- Then choose "Simulate successful payment" and tap Simulate payment.
+  Confirm exactly one new checkout, a demo payment reference, updated stock
+  and 5% commission rounded to the nearest cent for each order line.
+  For Rs 750, commission is Rs 37.50 and seller share is Rs 712.50.
+  Check buyer Orders > Payment history and owner Demo payments.
+- Every payment attempt is simulated locally; no third-party network call
+  or card/bank input. Existing checkout retry keys are compatible. One
+  attempt key represents one immutable outcome; a confirmed decline or
+  cancellation can be retried with a new key. A network timeout should
+  be retried with the SAME request. Stock and order updates are atomic.
+  The legacy single-buy API remains demo-only for older clients; use the
+  cart checkout for new testing (the legacy API has no retry key).
+- Seller: Studio > View demo earnings & payouts, or Orders > Demo earnings
+  & payouts. Existing delivered orders are eligible to request a demo
+  payout; undelivered orders are excluded. For the original Rs 4,000 of
+  delivered demo orders, expected available total is Rs 3,800.
+- Request demo payout. The UI requests the full available balance.
+  One pending request per seller; it reserves the amount so it cannot be
+  requested twice. Owner: Demo payouts > Complete demo or Reject. Complete
+  only changes the simulated ledger; Reject releases the reservation.
+  Refresh the seller payout panel; the status and available balance update.
+  Earned = awaiting delivery + available + reserved + completed.
+  No bank account data, real payout, wallet funds or financial settlement.
+- Additional validation: test both seller storefronts, buyer/seller account
+  isolation and an existing live broadcast. Cloudflare and live.js are
+  unchanged. Local API/DB tests and client rendering smoke tests passed;
+  live browser/device/network checks remain required.
+
+REAL PAYMENT INTEGRATION — STILL NOT CONNECTED
+- A merchant/payment provider and its marketplace or seller settlement
+  arrangement must be selected, approved and tested. This release has no
+  provider integration, no live or sandbox processor account, no payment
+  credentials and no real collection or money movement.
+- Future work must keep real payments/settlements strictly separate from
+  these demo records. Do not convert historic demo orders or payouts into
+  real financial records. Implement the chosen provider's hosted checkout,
+  server-side authenticated callback verification, unique provider event
+  handling, amount/currency/order checks, reconciliation, refund and
+  chargeback workflows, and separate seller settlement accounting. Validate
+  those requirements against the selected provider's current documentation.
+- Do not remove private-preview access or accept real customer/card/bank
+  details before provider approval, independent security review, delivery
+  and refund policies, and formal business/legal readiness.
 
 PHASE 17 — TEST IN THIS ORDER
 - Existing VYRO Electronics seller: Studio should show Selling access approved.

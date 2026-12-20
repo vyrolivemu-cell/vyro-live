@@ -36,3 +36,21 @@
 #recoveryCode{display:block;font-size:1.05rem;overflow-wrap:anywhere;user-select:all;padding:12px 0}
 #resetForm{margin-top:18px}
 @media(max-width:500px){.shop-grid{grid-template-columns:1fr}.shop-identity h1{font-size:1.55rem}.shop-actions{width:100%}.shop-actions button{flex:1}.shop-avatar{width:50px;height:50px}.category-chips{gap:6px}}
+
+/* V18 demo payment ledger and payout balances */
+.payment-choice{border-top:1px solid #383643;margin-top:16px;padding-top:16px}
+.payment-choice h3{margin:0 0 7px}
+.finance-actions{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0 20px}
+.finance-record{padding:17px 0;border-bottom:1px solid #383643;overflow-wrap:anywhere}
+.finance-record:last-child{border-bottom:0}
+.finance-record-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.finance-record-head strong{font-size:1.15rem}
+.finance-record p{margin:8px 0 0}
+.finance-status{font-weight:650;font-size:.82rem;padding:5px 10px;border-radius:20px;background:#483232;color:#ffd9bd}
+.finance-status.success{background:#203d35;color:#b9f2c8}
+.payment-reference{font-size:.82rem;color:#b7a8e3;overflow-wrap:anywhere;word-break:break-word}
+.wallet-panel{display:flex;flex-direction:column;gap:15px}
+.wallet-balance strong{display:block;font-size:clamp(1.8rem,4vw,2.6rem);color:#b8ef9c;letter-spacing:-.04em;margin:5px 0}
+.wallet-balance p{margin:5px 0}
+#requestPayout{align-self:flex-start}
+@media(max-width:520px){.finance-actions button{flex:1}.finance-record-head{align-items:flex-start}#requestPayout{width:100%}}
