@@ -1,23 +1,116 @@
-VYRO LIVE 22.0 — Commercial launch preparation
-20 December 2026 | PRIVATE TEST ONLY | Mauritius, MUR
+VYRO LIVE 23.0 — Bank transfer rehearsal & financial reporting
+21 December 2026 | PRIVATE TEST ONLY | Mauritius, MUR
 
-DEPLOY V22
-1. End any test broadcast. Back up the existing demo database privately.
+DEPLOY V23
+1. End test broadcasts. Back up your existing demo database securely.
    Keep persistent /data, VYRO_DB and every existing Render secret.
-2. Extract this NEW ZIP into a NEW folder named VYRO22.
-   Check README.txt says VYRO LIVE 22.0. Upload all 15 extracted files:
+   Do not upload the database, .env, secret values or passwords to GitHub.
+2. Extract this NEW ZIP into a NEW folder named VYRO23.
+   Confirm README.txt says VYRO LIVE 23.0. Upload all 16 files (including
+   NEW finance.js and updated Dockerfile) to the existing repository:
    https://github.com/vyrolivemu-cell/vyro-live/upload/main
-   Commit to main: VYRO LIVE 22.0 upgrade.
-3. Wait for Render to show green Live. If necessary, use Manual Deploy >
+   Commit to main: VYRO LIVE 23.0 upgrade.
+3. Wait for Render to show green Live. If needed, Manual Deploy >
    Deploy latest commit once. Refresh with Ctrl+F5 on laptop.
-   Open https://vyro-live-2lvj.onrender.com/?v=22
-   Confirm 22.0 on laptop and phone. On the installed web app, close
-   and reopen it while online to fetch the current version. No new
-   environment variables or credentials are required.
-4. In the owner dashboard, compare database ID to the previous value.
-   Confirm old accounts, completed demo payout, refund, orders, active
-   session controls and live streaming still work.
+   Open https://vyro-live-2lvj.onrender.com/?v=23
+   Confirm 23.0 on laptop and phone. Close/reopen the installed web app
+   online to fetch the update. No new environment variables needed.
+4. Owner dashboard: compare Database ID, existing accounts, orders,
+   demo payments, payouts, refunds and seller approvals. If the ID
+   unexpectedly changed, stop and investigate storage configuration.
+   Confirm the old instant-demo checkout and video/audio work.
 
+PHASE 23 — DEMO BANK TRANSFER REHEARSAL
+IMPORTANT: No real bank account, actual bank statement, real funds, or
+payment provider is connected. Do NOT send money or share bank information.
+The following process is entirely fictional and does not prove a real payment.
+
+1. On a fictional buyer account, add another approved seller's product to
+   Cart. Complete fictional delivery details and demo confirmation.
+   Choose "Rehearse bank transfer", then "Create demo transfer reference".
+   A unique BT-D- reference and exact amount are generated. Your cart
+   becomes a pending demo transfer request, NOT a confirmed order.
+   View it in Orders > Demo bank transfers; optionally Print demo invoice
+   and use your browser's Save as PDF option. It is not a tax invoice.
+   Requests expire after 24 hours. No stock is reserved; no order,
+   sale, commission, fulfilment or payout is recorded yet.
+2. Owner: /owner > Bank reconciliation > Fill sample from pending requests.
+   Review the fictional CSV. Its format is exactly:
+     demo_transaction_id,reference,amount_mur
+   Each credit must have a unique SIM- ID and BT-D- reference, with a
+   positive decimal MUR amount. Sample rows use a stable synthetic ID.
+   Check the fictional-data confirmation and Import and match demo credits.
+   Use only this synthetic format, not MCB or another real bank export.
+   Save sample CSV is optional; you can open it in Excel before import.
+3. On exact full-amount match, the server checks the buyer, seller,
+   listing, name, price and available stock again, then atomically
+   records demo payment, order(s), stock change and rounded 5% commission.
+   It uses the existing demo ledger: no double counting in reports.
+   The buyer sees a matched reference, linked demo payment/order IDs,
+   an in-app update and Print demo receipt after refreshing transfers.
+   Order tracking, refund support and simulated delivery/payout flows
+   work as with the previous demo checkout.
+4. Re-import the same CSV: duplicate rows are ignored, without another
+   sale or stock change. If a synthetic ID is reused with different
+   amount/reference, the entire batch is rejected. Batch limit 200 rows.
+   Unmatched amounts, unknown references, cancelled/expired requests and
+   duplicate credits against a matched reference are logged separately.
+   If exact credit matches a changed/unavailable listing or suspended
+   buyer, the request becomes an exception; no order or money moves.
+   Partial/overpayment, late credit, refund of unmatched credits and
+   manual adjustments are NOT implemented. Cancel a pending request or
+   create a new fictional checkout to test again. Existing matched
+   orders use the original demo refund flow, not the credit log.
+5. Test mismatch: create a new transfer, fill sample, change amount by
+   Rs 1 and give the fictional transaction its own unique SIM- ID.
+   Import; expect Amount mismatch and no order. The correct exact
+   fictional amount with a DIFFERENT unique SIM- ID may then match.
+   Never reuse a synthetic reference as instructions for an actual bank
+   transfer. The credit log is an exercise, not a balance sheet.
+   Buyer can cancel an unexpired pending request. No stock reservation.
+
+PHASE 23 — MONTHLY DEMO REPORTS & PRINTING
+- Owner > Finance reports: select month and Load report. Gross sales,
+  demo refunds, net sales, original/reversed/net 5% commission and net
+  seller earnings are computed from existing and newly matched orders.
+  Seller breakdown is capped at 250 shops; order detail displays latest
+  100 rows; total figures cover all dated matching orders in that month.
+- Seller: Orders > Seller statement, or Demo earnings & payouts >
+  Monthly seller statement. See only your own sales, never other shops'
+  private figures. These reports attribute refunds (even later refunds)
+  to the original sale month in Mauritius time, not actual cash flow.
+  Records without an original sale date are not assigned to a month.
+  No tax calculations, actual bank charges, real earnings, or payout
+  settlement statements are included. Proposed seller-borne bank fees
+  remain subject to agreement; no buyer surcharge implemented.
+- Export CSV (Excel): financial totals and up to 10,000 order lines.
+  No real bank data. Print / save PDF uses native browser printing;
+  select Save as PDF where supported. Print demo receipt is also in
+  Payment history. Every printed financial document clearly states
+  simulation only, not a tax invoice or proof of payment.
+- Owner/seller report endpoints require existing owner/account access.
+  Transfers are private to the buyer; only owner imports synthetic
+  statements. All real payments and commercial launch remain disabled.
+  No automatic bank connectivity, real bank feeds or transfer initiation.
+  Actual MCB or other approved provider integration needs separately
+  approved access, data format, security, reconciliation, settlement,
+  and a production compliance review. Do not paste credentials into VYRO.
+
+TEST STATUS
+- Local HTTP/SQLite tests: V22 -> V23 database preservation; fictional
+  transfer request, replays, authorization, exact/mismatch/unknown credit,
+  atomic rollback/concurrent import, cancellation/expiry/listing change,
+  linked order/refund/commission reports, CSV, restart/idempotence passed.
+- Local Node mock UI tests passed for new transfer and finance views as
+  well as previous account, seller, owner and media flows. Actual browser
+  rendering, print/PDF export, phone testing and multi-device video/
+  network validation remain to be checked after deployment; there was no
+  working Chromium executable in the local environment. Not production
+  certification. No live site or GitHub/Render change performed here.
+- V23 adds two tables. Prior orders and financial ledgers remain demo
+  records; no historic payments are reclassified as actual funds.
+
+PREVIOUS VERSION FEATURES (preserved)
 PHASE 22 — OWNER LAUNCH READINESS
 - Owner dashboard > Launch readiness. Eight external review topics:
   business/platform setup, policies/privacy, seller verification,

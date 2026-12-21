@@ -3,6 +3,7 @@ const $=id=>document.getElementById(id);
 const currency=new Intl.NumberFormat("en-MU",{minimumFractionDigits:2,maximumFractionDigits:2});
 const money=n=>"Rs "+currency.format(Number(n)/100);
 let paymentHistory=[],walletState=null,pendingPayout=null,caseOrder=null;
+let transferState=[],sellerFinance=null;
 let accountUpdates={items:[],unread:0},installPrompt=null,supportTickets=[],sellerRehearsal=null;
 let sellerStats=null,stockProduct=null,reviewOrder=null,notificationState={items:[],unread:0},notificationRequest=null,detailVersion=0;
 let editedProduct=null,orderFilter="all",editPhoto="",editPhotoBusy=false,editPhotoVersion=0;
@@ -12,7 +13,7 @@ let cart=[],pendingCheckout=null,cartLoaded=false;
 let token="",me=null,products=[],myProducts=[],orders=[],filter="all",page="discover",photo="",photoBusy=false,photoVersion=0,pending=new Set();
 try{token=sessionStorage.getItem("vyro10-session")||""}catch{}
 function setToken(t){
- if(token!==t){caseOrder=null;if($("caseDialog").open)$("caseDialog").close();$("caseNote").value="";paymentHistory=[];walletState=null;pendingPayout=null;status("payoutStatus","");try{sessionStorage.removeItem("vyro18-payout")}catch{};clearRecovery();clearSecurity();clearLaunchViews();accountUpdates={items:[],unread:0};activeShop=null;shopState=null;shopDirectory=[];categoryProducts=null;cart=[];pendingCheckout=null;cartLoaded=false;sellerStats=null;notificationState={items:[],unread:0};stockProduct=null;reviewOrder=null;try{sessionStorage.removeItem("vyro12-cart")}catch{}}
+ if(token!==t){caseOrder=null;if($("caseDialog").open)$("caseDialog").close();$("caseNote").value="";paymentHistory=[];transferState=[];sellerFinance=null;if(typeof VyroFinance!=="undefined")VyroFinance.clearPrint();$("transferList").replaceChildren();$("sellerFinanceReport").replaceChildren();$("sellerFinanceCsv").disabled=true;$("sellerFinancePrint").disabled=true;walletState=null;pendingPayout=null;status("payoutStatus","");try{sessionStorage.removeItem("vyro18-payout")}catch{};clearRecovery();clearSecurity();clearLaunchViews();accountUpdates={items:[],unread:0};activeShop=null;shopState=null;shopDirectory=[];categoryProducts=null;cart=[];pendingCheckout=null;cartLoaded=false;sellerStats=null;notificationState={items:[],unread:0};stockProduct=null;reviewOrder=null;try{sessionStorage.removeItem("vyro12-cart")}catch{}}
  token=t;try{if(t)sessionStorage.setItem("vyro10-session",t);else sessionStorage.removeItem("vyro10-session")}catch{}
 }
 function restoreCart(){
@@ -49,13 +50,15 @@ function navigate(destination){
  page=destination;
  for(const section of document.querySelectorAll(".view"))section.hidden=section.id!==destination;
  for(const b of document.querySelectorAll("[data-nav]")){if(b.dataset.nav===destination)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current")}
- $("desktopTitle").textContent={discover:"Explore",live:"Live",studio:"Studio",orders:"Orders",account:"Account",cart:"Cart",notifications:"Updates",shops:"Shops",storefront:"Shop",payments:"Payment history",wallet:"Demo earnings & payouts",help:"Help centre",rehearsal:"Seller launch rehearsal"}[destination];
+ $("desktopTitle").textContent={discover:"Explore",live:"Live",studio:"Studio",orders:"Orders",account:"Account",cart:"Cart",notifications:"Updates",shops:"Shops",storefront:"Shop",payments:"Payment history",transfers:"Demo bank transfers",finance:"Seller statement",wallet:"Demo earnings & payouts",help:"Help centre",rehearsal:"Seller launch rehearsal"}[destination];
  if(destination==="cart"){renderCart();if(me&&!pendingCheckout)loadProducts().catch(e=>notice(e.message,true))}
  if(destination==="live")listLive().catch(e=>notice(e.message,true));
  if(destination==="orders"&&me)loadOrders().catch(e=>notice(e.message,true));
  if(destination==="studio"&&me)refreshSellerAccess().catch(e=>notice(e.message,true));
  if(destination==="shops")loadShops().catch(e=>notice(e.message,true));
  if(destination==="payments")loadPayments().catch(e=>notice(e.message,true));
+ if(destination==="transfers")loadTransfers().catch(e=>notice(e.message,true));
+ if(destination==="finance"){if(me)loadSellerFinance().catch(e=>status("sellerFinanceStatus",e.message,true));else status("sellerFinanceStatus","Sign in to view your own demo sales.",true)}
  if(destination==="wallet")loadWallet().catch(e=>notice(e.message,true));
  if(destination==="account"&&me)loadSessions().catch(e=>status("securityStatus",e.message,true));
  if(destination==="help"){renderSupport();if(me)loadSupport().catch(e=>status("supportStatus",e.message,true))}
@@ -335,7 +338,7 @@ function renderCart(){
  $("deliveryFields").querySelectorAll("input").forEach(el=>el.disabled=!!pendingCheckout);
  $("paymentChoice").hidden=!!pendingCheckout;$("paymentScenario").disabled=!!pendingCheckout;
  $("checkoutButton").disabled=!me||(!pendingCheckout&&!valid)||pending.has("checkout");
- $("checkoutButton").textContent=pendingCheckout?"Retry same demo payment":"Simulate payment";
+ $("checkoutButton").textContent=pendingCheckout?"Retry same demo request":$("paymentScenario").value==="transfer"?"Create demo transfer reference":"Simulate payment";
  if(pendingCheckout&&!pending.has("checkout"))status("checkoutStatus","A checkout is awaiting confirmation. Retry the same request to avoid duplicate orders.",true);
 }
 async function checkout(){
@@ -353,6 +356,10 @@ async function checkout(){
  try{result=await api("checkout",pendingCheckout)}catch(e){
  if(e.status>=400&&e.status<500){pendingCheckout=null;saveCart();await loadProducts().catch(()=>{});}
  throw e
+ }
+ if(result.payment_status==="awaiting_transfer"){
+ cart=[];pendingCheckout=null;saveCart();$("paymentScenario").value="success";$("demoConfirm").checked=false;
+ status("checkoutStatus","Demo transfer request created.");navigate("transfers");notice("Fictional reference "+result.transfer_ref+" created. No money collected and no order yet.");return
  }
  if(result.ok===false){
  pendingCheckout=null;saveCart();$("paymentScenario").value="success";
@@ -378,10 +385,48 @@ function renderPayments(){
  item.append(head,node("p","payment-reference",p.ref),node("p","muted",orderDate(p.created_at)+" · "+(p.origin==="historical_demo"?"Imported demo order history":"Simulated payment attempt")),node("p","muted",p.order_count+" order line(s) · No money collected"));
  if(p.refunded_amount)item.append(node("p","rating-line","Demo refunded: "+money(p.refunded_amount)+" · Net: "+money(p.amount-p.refunded_amount)));
  if(p.checkout_id)item.append(node("p","muted","Checkout "+p.checkout_id));
+ if(p.transfer_ref)item.append(node("p","muted","Transfer "+p.transfer_ref));
+ if(p.status==="simulated_success")item.append(button("Print demo receipt","secondary",()=>VyroFinance.receipt(p)));
  target.append(item)
  }
 }
 async function loadPayments(){if(!me){paymentHistory=[];renderPayments();return}const session=token;const result=await api("payments");if(session!==token)return;paymentHistory=result;renderPayments()}
+function renderTransfers(){
+ const target=$("transferList");target.replaceChildren();
+ if(!me){target.append(empty("Sign in to view your demo transfer requests."));return}
+ if(!transferState.length){target.append(empty("No demo transfers yet. Choose Rehearse bank transfer at checkout."));return}
+ for(const r of transferState){
+  const card=node("article","finance-record"),head=node("div","finance-record-head");
+  head.append(node("strong","",money(r.amount)),node("span","finance-status "+(r.status==="matched"?"success":"unsuccessful"),VyroFinance.states[r.status]||r.status));
+  card.append(head,node("p","payment-reference",r.ref),node("p","muted",orderDate(r.created_at)));
+  for(const i of r.items)card.append(node("p","muted",i.name+" × "+i.quantity+" · "+money(i.price*i.quantity)));
+  if(r.status==="pending"){
+   card.append(node("p","muted","Expires "+orderDate(r.expires_at)+". No stock is reserved. Ask the owner to import an exact fictional credit."),button("Cancel demo request","secondary",()=>{if(confirm("Cancel this fictional transfer request?"))task("transfer-cancel",async()=>{await api("transfer/cancel",{ref:r.ref,demo_only:true});await loadTransfers()},"globalStatus","Demo transfer cancelled.")}));
+  }else if(r.status==="matched"){
+   card.append(node("p","muted","Demo payment "+r.payment_ref+" · Order(s) "+r.orders.join(", ")),node("p","muted","Demo refunded "+money(r.refunded)),button("View orders","secondary",()=>navigate("orders")));
+  }else if(r.status==="exception")card.append(node("p","muted","No order created. Owner can inspect the simulated exception. Start another test with current stock and prices."));
+  card.append(button(r.status==="matched"?"Print demo receipt":"Print demo invoice","secondary",()=>VyroFinance.requestPrint(r)));
+  target.append(card)
+ }
+}
+async function loadTransfers(){
+ if(!me){transferState=[];renderTransfers();return}const session=token,r=await api("transfers");if(session!==token)return;transferState=r.items;renderTransfers()
+}
+async function loadSellerFinance(){
+ requireAccount();const month=$("sellerFinanceMonth").value,session=token;
+ sellerFinance=null;$("sellerFinanceCsv").disabled=true;$("sellerFinancePrint").disabled=true;$("sellerFinanceReport").replaceChildren();
+ status("sellerFinanceStatus","Loading monthly demo statement…");
+ const r=await api("finance/"+encodeURIComponent(month));if(session!==token||month!==$("sellerFinanceMonth").value)return;
+ sellerFinance=r;VyroFinance.report($("sellerFinanceReport"),r);$("sellerFinanceCsv").disabled=false;$("sellerFinancePrint").disabled=false;status("sellerFinanceStatus","Statement loaded.")
+}
+async function sellerFinanceExport(){
+ if(!sellerFinance)return;
+ const month=sellerFinance.month,session=token;
+ const r=await fetch("/api/finance-export/"+encodeURIComponent(month),{credentials:"same-origin",cache:"no-store",headers:{"X-Vyro-Token":session}});
+ if(!r.ok)throw Error("Unable to export statement. Sign in and try again.");
+ const blob=await r.blob();if(session!==token)return;
+ VyroFinance.download(blob,"VYRO-demo-seller-"+month+".csv")
+}
 function restorePayout(){if(pendingPayout||!me)return;try{const x=JSON.parse(sessionStorage.getItem("vyro18-payout")||"null");if(x?.uid===me.id&&x.request&&typeof x.request.key==="string"&&Number.isSafeInteger(x.request.amount))pendingPayout=x.request}catch{}}
 function savePayout(){try{if(me&&pendingPayout)sessionStorage.setItem("vyro18-payout",JSON.stringify({uid:me.id,request:pendingPayout}));else sessionStorage.removeItem("vyro18-payout")}catch{}}
 function renderWallet(){
@@ -517,8 +562,9 @@ function renderNotifications(){
  else if(!accountUpdates.items.length)accountTarget.append(empty("No account updates yet."));
  else for(const n of accountUpdates.items){
   const row=node("article","update-item"+(!n.read_at?" unread":"")),info=node("div");
-  info.append(node("strong","",({security:"Security",seller:"Seller access",payout:"Demo payout",support:"Help centre",rehearsal:"Seller checklist"})[n.kind]||"Account update"),node("p","",n.message),node("p","muted",orderDate(n.created_at)));
+  info.append(node("strong","",({security:"Security",seller:"Seller access",payout:"Demo payout",support:"Help centre",rehearsal:"Seller checklist",transfer:"Demo bank transfer"})[n.kind]||"Account update"),node("p","",n.message),node("p","muted",orderDate(n.created_at)));
   const actions=node("div","update-actions");
+  if(n.kind==="transfer")actions.append(button("Open demo transfers","secondary",()=>navigate("transfers")));
   if(n.kind==="support"||n.kind==="rehearsal")actions.append(button(n.kind==="support"?"Open Help":"Open checklist","secondary",()=>navigate(n.kind==="support"?"help":"rehearsal")));
   if(!n.read_at)actions.append(button("Mark read","text-button",()=>task("read-account"+n.id,async()=>{await api("account-updates/read",{id:n.id});await loadNotifications()},"globalStatus","Update marked as read.")));
   row.append(info,actions);accountTarget.append(row)
@@ -669,6 +715,13 @@ function bind(){
  },"securityStatus","Password changed. Sign in again.")};
  $("caseKind").onchange=updateCaseReasons;$("caseClose").onclick=()=>{$("caseDialog").close();caseOrder=null;$("caseNote").value=""};
  $("caseForm").onsubmit=e=>{e.preventDefault();submitCase()};
+ $("paymentScenario").onchange=renderCart;
+ $("refreshTransfers").onclick=()=>task("transfer-refresh",loadTransfers,"globalStatus","Demo transfers refreshed.");
+ $("sellerFinanceMonth").value=VyroFinance.month();
+ $("sellerFinanceMonth").onchange=()=>{sellerFinance=null;$("sellerFinanceReport").replaceChildren();$("sellerFinanceCsv").disabled=true;$("sellerFinancePrint").disabled=true;status("sellerFinanceStatus","Load the selected month.")};
+ $("sellerFinanceForm").onsubmit=e=>{e.preventDefault();task("seller-finance",loadSellerFinance,"sellerFinanceStatus","Statement loaded.")};
+ $("sellerFinanceCsv").onclick=()=>task("seller-finance-export",sellerFinanceExport,"sellerFinanceStatus","Demo CSV prepared.");
+ $("sellerFinancePrint").onclick=()=>{if(sellerFinance)VyroFinance.reportPrint(sellerFinance)};
  $("paymentFilter").onchange=renderPayments;
  $("refreshPayments").onclick=()=>task("payment-refresh",loadPayments,"globalStatus","Demo payments refreshed.");
  $("refreshWallet").onclick=()=>task("wallet-refresh",loadWallet,"globalStatus","Demo balances refreshed.");

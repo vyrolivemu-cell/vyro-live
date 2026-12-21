@@ -4,7 +4,7 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#11111b"><meta name="robots" content="noindex,nofollow"><title>VYRO LIVE | Live shopping</title>
 <link rel="stylesheet" href="/styles.css"><link rel="icon" href="/icon-192.png"><link rel="apple-touch-icon" href="/icon-192.png"><link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
-<script defer src="/app.js"></script><script defer src="/live.js"></script>
+<script defer src="/finance.js"></script><script defer src="/app.js"></script><script defer src="/live.js"></script>
 </head>
 <body>
 <div class="shell">
@@ -14,11 +14,11 @@
 <button data-nav="studio"><span class="navicon">＋</span> Studio</button>
 <button data-nav="orders"><span class="navicon">▤</span> Orders</button>
 <button data-nav="account"><span class="navicon">●</span> Account</button>
-</nav><div class="side-footer"><span class="dot"></span> Private preview 22.0<br> Mauritius · MUR</div></aside>
+</nav><div class="side-footer"><span class="dot"></span> Private preview 23.0<br> Mauritius · MUR</div></aside>
 <div class="main">
 <header class="topbar"><a class="logo mobile-logo" href="#" data-nav="discover">VYRO<span>LIVE</span></a><p class="desktop-title" id="desktopTitle">Explore</p><div class="header-actions"><button class="cart-link updates-link" data-nav="notifications" id="updatesLink" aria-label="Updates" hidden>Updates <span id="updatesCount">0</span></button><button class="cart-link" data-nav="cart" aria-label="Shopping cart">Cart <span id="cartCount">0</span></button><button class="accountLink" data-nav="account"><span class="avatar" id="avatar">V</span><span id="accountLabel">Sign in</span></button></div></header>
 <main>
-<div class="preview-line"><span class="dot"></span> Private test · No real payments <span class="version">22.0</span></div>
+<div class="preview-line"><span class="dot"></span> Private test · No real payments <span class="version">23.0</span></div>
 <div id="globalStatus" class="notice" hidden role="status" aria-live="polite"></div>
 <section class="view" id="discover">
 <div class="headline"><div><p class="eyebrow">SHOP DIFFERENTLY</p><h1>Discover something good.</h1></div><button class="quiet" id="refresh">Refresh</button></div>
@@ -91,10 +91,10 @@
 <div class="cart-layout" id="cartContent" hidden><div class="panel" id="cartItems"></div>
 <form class="panel" id="checkoutForm" autocomplete="off"><h2>Demo checkout</h2><div class="cart-total"><span>Product total</span><strong id="cartTotal">Rs 0.00</strong></div><p class="muted">No delivery charge is calculated in this demo. No money is collected.</p>
 <div id="deliveryFields"><label>Fictional recipient<input id="recipient" maxlength="80" required value="Demo Customer"></label><label>Fictional address<input id="address" maxlength="180" required value="123 Example Street"></label><label>Fictional town / area<input id="area" maxlength="80" required value="Demo Town, Mauritius"></label><label class="check-label"><input id="demoConfirm" type="checkbox" required> I confirm these are fictional details and this is a simulated order.</label></div>
-<div id="paymentChoice" class="payment-choice"><h3>Test payment</h3><p class="muted">No gateway is connected. Choose a simulated result; never enter card or bank details.</p><label>Payment outcome<select id="paymentScenario"><option value="success">Simulate successful payment</option><option value="declined">Simulate declined payment</option><option value="cancelled">Simulate cancellation</option></select></label></div>
-<button class="primary full" id="checkoutButton" type="submit">Simulate payment</button><button type="button" class="text-button" data-nav="payments">View demo payment history</button><p id="checkoutStatus" class="muted" role="status"></p>
+<div id="paymentChoice" class="payment-choice"><h3>Test payment</h3><p class="muted">No gateway is connected. Rehearse a bank transfer using a fictional reference, or choose a simulated instant result. Never enter card or bank details.</p><label>Payment outcome<select id="paymentScenario"><option value="success">Simulate successful payment</option><option value="transfer">Rehearse bank transfer</option><option value="declined">Simulate declined payment</option><option value="cancelled">Simulate cancellation</option></select></label></div>
+<button class="primary full" id="checkoutButton" type="submit">Simulate payment</button><button type="button" class="text-button" data-nav="payments">View demo payment history</button><button type="button" class="text-button" data-nav="transfers">My demo transfers</button><p id="checkoutStatus" class="muted" role="status"></p>
 </form></div></section>
-<section class="view" id="orders" hidden><div class="headline"><div><p class="eyebrow">YOUR ACTIVITY</p><h1>Transactions</h1></div><button class="quiet" id="refreshOrders">Refresh</button></div><div class="finance-actions"><button class="secondary" data-nav="payments">Payment history</button><button class="secondary" data-nav="wallet">Demo earnings &amp; payouts</button></div><div class="summary"><div><span>Gross sales (demo)</span><strong id="ordersGross">Rs 0</strong></div><div><span>Original seller share</span><strong id="ordersShare">Rs 0</strong></div><div><span>Original commission</span><strong id="ordersCommission">Rs 0</strong></div></div><p id="orderRefundSummary" class="refund-summary muted"></p><div class="section-head"><h2>Order tracking</h2><span class="muted">Simulated orders</span></div><div class="filters" role="group" aria-label="Order type"><button data-order-filter="all" class="active">All orders</button><button data-order-filter="Purchase">Purchases</button><button data-order-filter="Sale">Sales</button></div><div class="inventory-toolbar"><label>Find an order<input id="orderQuery" placeholder="Product, order or checkout ID"></label><label>Delivery status<select id="orderStatusFilter"><option value="all">All statuses</option><option value="outstanding">Outstanding</option><option value="placed">Order placed</option><option value="confirmed">Confirmed</option><option value="packed">Packed</option><option value="dispatched">Dispatched</option><option value="delivered">Delivered</option><option value="cases">Open case</option><option value="refunded">Demo refunded</option></select></label></div><div id="orderList" class="panel"></div>
+<section class="view" id="orders" hidden><div class="headline"><div><p class="eyebrow">YOUR ACTIVITY</p><h1>Transactions</h1></div><button class="quiet" id="refreshOrders">Refresh</button></div><div class="finance-actions"><button class="secondary" data-nav="payments">Payment history</button><button class="secondary" data-nav="transfers">Demo bank transfers</button><button class="secondary" data-nav="finance">Seller statement</button><button class="secondary" data-nav="wallet">Demo earnings &amp; payouts</button></div><div class="summary"><div><span>Gross sales (demo)</span><strong id="ordersGross">Rs 0</strong></div><div><span>Original seller share</span><strong id="ordersShare">Rs 0</strong></div><div><span>Original commission</span><strong id="ordersCommission">Rs 0</strong></div></div><p id="orderRefundSummary" class="refund-summary muted"></p><div class="section-head"><h2>Order tracking</h2><span class="muted">Simulated orders</span></div><div class="filters" role="group" aria-label="Order type"><button data-order-filter="all" class="active">All orders</button><button data-order-filter="Purchase">Purchases</button><button data-order-filter="Sale">Sales</button></div><div class="inventory-toolbar"><label>Find an order<input id="orderQuery" placeholder="Product, order or checkout ID"></label><label>Delivery status<select id="orderStatusFilter"><option value="all">All statuses</option><option value="outstanding">Outstanding</option><option value="placed">Order placed</option><option value="confirmed">Confirmed</option><option value="packed">Packed</option><option value="dispatched">Dispatched</option><option value="delivered">Delivered</option><option value="cases">Open case</option><option value="refunded">Demo refunded</option></select></label></div><div id="orderList" class="panel"></div>
 <dialog id="caseDialog" class="panel edit-dialog"><form id="caseForm">
 <h2 id="caseTitle">Request order support</h2><p class="muted" id="caseProduct"></p>
 <label id="caseKindLabel">Request type<select id="caseKind"></select></label>
@@ -111,7 +111,17 @@
 <label>Payment status<select id="paymentFilter"><option value="all">All attempts</option><option value="simulated_success">Successful demo</option><option value="simulated_declined">Declined demo</option><option value="simulated_cancelled">Cancelled demo</option></select></label>
 <div id="paymentList" class="panel"></div>
 </section>
-<section class="view" id="wallet" hidden>
+<section class="view" id="transfers" hidden>
+ <div class="headline"><div><h1>Demo bank transfers</h1><p class="muted">Fictional references and simulated statement matching</p></div><button class="quiet" id="refreshTransfers">Refresh</button></div>
+ <p class="notice">Do not transfer real money. No bank account is connected. Pending requests expire after 24 hours and do not reserve stock. Only matching synthetic credits can create demo orders.</p>
+ <div class="finance-actions"><button class="secondary" data-nav="cart">Open cart</button><button class="secondary" data-nav="orders">View orders</button></div>
+ <div class="panel" id="transferList"></div></section>
+ <section class="view" id="finance" hidden>
+ <div class="headline"><div><h1>Monthly seller statement</h1><p class="muted">Your own demo sales · MUR</p></div></div>
+ <p class="notice">Simulation only. Refunds adjust the original sale month, not cash flow. Figures exclude taxes, processing costs and payouts.</p>
+ <div class="panel"><form id="sellerFinanceForm" class="finance-controls"><label>Sale month (MU)<input id="sellerFinanceMonth" type="month" required></label><button class="primary" type="submit">Load statement</button></form>
+ <div class="finance-actions"><button id="sellerFinanceCsv" class="secondary" disabled>Export CSV (Excel)</button><button id="sellerFinancePrint" class="secondary" disabled>Print / save PDF</button></div><p id="sellerFinanceStatus" class="muted" role="status"></p><div id="sellerFinanceReport"></div></div>
+ </section><section class="view" id="wallet" hidden>
 <div class="headline"><div><h1>Demo earnings &amp; payouts</h1><p class="muted">Mauritian rupees · simulated only</p></div><button class="quiet" id="refreshWallet">Refresh</button></div>
 <p class="notice">No money is held or transferred. These balances come from simulated orders, not a bank or payment account.</p>
 <div id="walletGate" class="empty">Sign in to view your demo earnings. <button class="primary" data-nav="account">Sign in</button></div>
@@ -119,7 +129,7 @@
 <div class="panel wallet-panel">
 <div class="wallet-balance"><span class="muted" id="walletAvailableLabel">Available for demo payout</span><strong id="walletAvailable">Rs 0.00</strong><p class="muted">Delivered sales after commission and refunds, less pending and completed demo payouts.</p></div>
 <div class="seller-kpis"><div><span>Total seller earnings</span><strong id="walletEarned">Rs 0.00</strong></div><div><span>Awaiting delivery</span><strong id="walletDelivery">Rs 0.00</strong></div><div><span>Requested demo payouts</span><strong id="walletReserved">Rs 0.00</strong></div><div><span>Completed demo payouts</span><strong id="walletCompleted">Rs 0.00</strong></div></div>
-<p id="walletRefundSummary" class="refund-summary muted"></p><p id="walletHold" class="notice" hidden></p><button class="primary" id="requestPayout" type="button" disabled>Request demo payout</button><p class="muted" id="payoutStatus" role="status"></p>
+<p id="walletRefundSummary" class="refund-summary muted"></p><p id="walletHold" class="notice" hidden></p><button class="secondary" data-nav="finance">Monthly seller statement</button> <button class="primary" id="requestPayout" type="button" disabled>Request demo payout</button><p class="muted" id="payoutStatus" role="status"></p>
 </div>
 <div class="section-head"><h2>Demo payout history</h2><span class="muted">Latest 100</span></div><div class="panel" id="payoutList"></div>
 </div></section>

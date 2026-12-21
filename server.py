@@ -1,4 +1,4 @@
-"""VYRO LIVE 22.0 — password-protected single-instance test service."""
+"""VYRO LIVE 23.0 — password-protected single-instance test service."""
 import csv, io, base64, hashlib, hmac, json, os, secrets, sqlite3, threading, time
 from contextlib import contextmanager
 from pathlib import Path
@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError, URLError
 import re, socket, ssl
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 ROOT = Path(__file__).resolve().parent
 DB = Path(os.environ.get("VYRO_DB", str(ROOT / "vyro.db")))
@@ -217,6 +217,22 @@ with db() as c:
         author TEXT NOT NULL CHECK(author IN ('customer','owner')),message TEXT NOT NULL,created_at INTEGER NOT NULL)""")
     c.execute("CREATE INDEX IF NOT EXISTS support_user ON support_tickets(uid,id)")
     c.execute("CREATE INDEX IF NOT EXISTS support_thread ON support_messages(ticket_id,id)")
+
+    # V23: fictional transfer requests and synthetic statement credits; never bank credentials.
+    c.execute("""CREATE TABLE IF NOT EXISTS demo_transfers(
+        ref TEXT PRIMARY KEY,buyer INTEGER NOT NULL REFERENCES users(id),
+        request_key TEXT NOT NULL,amount INTEGER NOT NULL CHECK(amount>0),
+        lines TEXT NOT NULL,recipient TEXT NOT NULL,address TEXT NOT NULL,area TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('pending','matched','cancelled','expired','exception')),
+        created_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,decided_at INTEGER,
+        payment_ref TEXT UNIQUE REFERENCES demo_payments(ref),
+        UNIQUE(buyer,request_key))""")
+    c.execute("""CREATE TABLE IF NOT EXISTS demo_statement_credits(
+        transaction_id TEXT PRIMARY KEY,reference TEXT NOT NULL,amount INTEGER NOT NULL CHECK(amount>0),
+        outcome TEXT NOT NULL CHECK(outcome IN ('matched','unknown_reference','amount_mismatch','not_pending','expired','listing_changed','buyer_unavailable')),
+        imported_at INTEGER NOT NULL,matched_ref TEXT UNIQUE REFERENCES demo_transfers(ref))""")
+    c.execute("CREATE INDEX IF NOT EXISTS demo_transfer_buyer ON demo_transfers(buyer,created_at)")
+    c.execute("CREATE INDEX IF NOT EXISTS demo_credit_time ON demo_statement_credits(imported_at)")
 
 class Problem(Exception):
     def __init__(self, message, status=400):
@@ -633,11 +649,167 @@ def seller_reviews(c, seller):
 def demo_ref(prefix):
     return prefix+secrets.token_hex(12)
 
+def record_demo_sale(c, uid, key, verified, recipient, address, area, now, ref):
+    # Runs only in a caller-owned BEGIN IMMEDIATE transaction after all listing validation.
+    amount=sum(p["price"]*qty for p,qty in verified)
+    checkout_id=secrets.token_hex(8)
+    fee=sum((p["price"]*qty*5+50)//100 for p,qty in verified)
+    c.execute("INSERT INTO demo_payments(ref,buyer,request_key,checkout_id,amount,commission,status,origin,created_at) VALUES(?,?,?,?,?,?,'simulated_success','checkout_demo',?)",(ref,uid,key,checkout_id,amount,fee,now))
+    result={"ok":True,"checkout":checkout_id,"payment_ref":ref,"payment_status":"simulated_success","orders":[],"amount":0,"commission":0}
+    for p,qty in verified:
+        amount=p["price"]*qty; commission=(amount*5+50)//100
+        c.execute("UPDATE products SET stock=stock-?,revision=revision+1 WHERE id=?",(qty,p["id"]))
+        oid=c.execute("""INSERT INTO orders(buyer,seller,product,amount,commission,created_at,quantity,unit_price,checkout_id,demo_recipient,demo_address,demo_area,demo_payment_ref)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",(uid,p["uid"],p["name"],amount,commission,now,qty,p["price"],checkout_id,recipient,address,area,ref)).lastrowid
+        c.execute("INSERT INTO order_events(order_id,status,created_at) VALUES(?,?,?)",(oid,"placed",now))
+        notify_order(c,p["uid"],oid,"new_sale",now)
+        result["orders"].append(oid);result["amount"]+=amount;result["commission"]+=commission
+    return result
+
 def demo_payment_history(c, uid):
     return [dict(r) for r in c.execute("""SELECT p.ref,p.status,p.origin,p.checkout_id,p.amount,p.commission,p.created_at,
         (SELECT COUNT(*) FROM orders WHERE demo_payment_ref=p.ref) AS order_count,
         (SELECT COALESCE(SUM(amount),0) FROM demo_refunds WHERE payment_ref=p.ref) AS refunded_amount
+        ,(SELECT ref FROM demo_transfers t WHERE t.payment_ref=p.ref) AS transfer_ref
         FROM demo_payments p WHERE p.buyer=? ORDER BY p.created_at DESC,p.rowid DESC LIMIT 100""",(uid,))]
+
+TRANSFER_REF=re.compile(r"BT-D-[0-9A-F]{20}")
+STATEMENT_ID=re.compile(r"SIM-[A-Z0-9-]{1,48}")
+MU_TZ=timezone(timedelta(hours=4))
+def transfer_view(c,row,now,owner=False):
+    status=row["status"]
+    if status=="pending" and row["expires_at"]<=now: status="expired"
+    result={k:row[k] for k in ("ref","amount","created_at","expires_at","decided_at","payment_ref")}
+    result.update(status=status,items=json.loads(row["lines"]))
+    if owner: result["buyer"]=row["buyer"]
+    if row["payment_ref"]:
+        result["orders"]=[r[0] for r in c.execute("SELECT id FROM orders WHERE demo_payment_ref=? ORDER BY id",(row["payment_ref"],))]
+        result["refunded"]=c.execute("SELECT COALESCE(SUM(amount),0) FROM demo_refunds WHERE payment_ref=?",(row["payment_ref"],)).fetchone()[0]
+    return result
+
+def transfer_list(c,uid=None):
+    now=int(time.time())
+    if uid is None:
+        rows=c.execute("SELECT * FROM demo_transfers ORDER BY CASE WHEN status='pending' AND expires_at>? THEN 0 ELSE 1 END,created_at DESC,rowid DESC LIMIT 200",(now,))
+    else:
+        rows=c.execute("SELECT * FROM demo_transfers WHERE buyer=? ORDER BY CASE WHEN status='pending' AND expires_at>? THEN 0 ELSE 1 END,created_at DESC,rowid DESC LIMIT 100",(uid,now))
+    return [transfer_view(c,r,now,uid is None) for r in rows]
+
+def parse_demo_statement(text):
+    require(isinstance(text,str) and 1<=len(text)<=30000,"Use a fictional CSV of at most 30,000 characters.")
+    try:
+        rows=list(csv.reader(io.StringIO(text.lstrip("\ufeff")),strict=True))
+    except csv.Error:
+        raise Problem("Invalid demo CSV format.")
+    require(rows and rows[0]==["demo_transaction_id","reference","amount_mur"],"Expected header: demo_transaction_id,reference,amount_mur")
+    require(2<=len(rows)<=201,"Import 1 to 200 fictional credit rows.")
+    result=[]
+    for i,row in enumerate(rows[1:],2):
+        require(len(row)==3,"Row "+str(i)+": exactly three fields required.")
+        txn,ref,amount=(v.strip() for v in row)
+        require(STATEMENT_ID.fullmatch(txn) and TRANSFER_REF.fullmatch(ref),"Row "+str(i)+": use SIM- transaction IDs and BT-D- fictional references only.")
+        require(re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,2})?",amount),"Row "+str(i)+": enter MUR amount without commas, with at most 2 decimals.")
+        pieces=amount.split(".")
+        cents=int(pieces[0])*100+(int(pieces[1].ljust(2,"0")) if len(pieces)==2 else 0)
+        require(cents>0,"Row "+str(i)+": credit must be positive.")
+        result.append((txn,ref,cents))
+    return result
+
+def import_demo_statement(c,rows,now):
+    # One write transaction for all rows. Reusing an ID with changed data rejects the whole batch.
+    result={"matched":0,"unmatched":0,"duplicates":0,"rows":[]}
+    for txn,ref,amount in rows:
+        prior=c.execute("SELECT reference,amount,outcome FROM demo_statement_credits WHERE transaction_id=?",(txn,)).fetchone()
+        if prior:
+            require(prior["reference"]==ref and prior["amount"]==amount,"A fictional transaction ID was reused with different data. Entire batch not applied.",409)
+            result["duplicates"]+=1
+            result["rows"].append({"transaction_id":txn,"outcome":prior["outcome"],"duplicate":True})
+            continue
+        t=c.execute("SELECT * FROM demo_transfers WHERE ref=?",(ref,)).fetchone()
+        outcome="unknown_reference";matched=None
+        if t:
+            if t["status"]!="pending": outcome="not_pending"
+            elif t["expires_at"]<=now:
+                c.execute("UPDATE demo_transfers SET status='expired',decided_at=? WHERE ref=?",(now,ref));outcome="expired"
+            elif t["amount"]!=amount: outcome="amount_mismatch"
+            else:
+                verified=[]
+                if not c.execute("SELECT 1 FROM users WHERE id=? AND suspended=0",(t["buyer"],)).fetchone():
+                    outcome="buyer_unavailable"
+                else:
+                    outcome="matched"
+                    for item in json.loads(t["lines"]):
+                        p=c.execute("SELECT p.* FROM products p JOIN users u ON p.uid=u.id WHERE p.id=? AND p.hidden=0 AND p.paused=0 AND u.suspended=0 AND u.seller_status='approved'",(item["id"],)).fetchone()
+                        if not p or p["uid"]!=item["seller"] or p["uid"]==t["buyer"] or p["name"]!=item["name"] or p["price"]!=item["price"] or p["stock"]<item["quantity"]:
+                            outcome="listing_changed";break
+                        verified.append((p,item["quantity"]))
+                if outcome=="matched":
+                    payment_ref=demo_ref("D-")
+                    sale=record_demo_sale(c,t["buyer"],t["request_key"],verified,t["recipient"],t["address"],t["area"],now,payment_ref)
+                    require(sale["amount"]==amount,"Demo amount changed; match stopped.",409)
+                    c.execute("UPDATE demo_transfers SET status='matched',decided_at=?,payment_ref=? WHERE ref=?",(now,payment_ref,ref))
+                    account_update(c,t["buyer"],"transfer","Demo transfer matched: "+ref+". Your simulated orders are ready.",now)
+                    matched=ref
+                else:
+                    c.execute("UPDATE demo_transfers SET status='exception',decided_at=? WHERE ref=?",(now,ref))
+                    account_update(c,t["buyer"],"transfer","Demo transfer exception: "+ref+". No order created. Start a new test if needed.",now)
+        c.execute("INSERT INTO demo_statement_credits(transaction_id,reference,amount,outcome,imported_at,matched_ref) VALUES(?,?,?,?,?,?)",(txn,ref,amount,outcome,now,matched))
+        result["matched" if matched else "unmatched"]+=1
+        result["rows"].append({"transaction_id":txn,"outcome":outcome,"duplicate":False})
+    return result
+
+def transfer_overview(c):
+    now=int(time.time())
+    summary=dict(c.execute("""SELECT COUNT(CASE WHEN status='pending' AND expires_at>? THEN 1 END) AS pending,
+        COALESCE(SUM(CASE WHEN status='pending' AND expires_at>? THEN amount ELSE 0 END),0) AS awaiting,
+        COUNT(CASE WHEN status='matched' THEN 1 END) AS matched,
+        COALESCE(SUM(CASE WHEN status='matched' THEN amount ELSE 0 END),0) AS matched_amount
+        FROM demo_transfers""",(now,now)).fetchone())
+    summary.update(dict(c.execute("""SELECT COUNT(CASE WHEN outcome!='matched' THEN 1 END) AS unmatched,
+        COALESCE(SUM(CASE WHEN outcome!='matched' THEN amount ELSE 0 END),0) AS unmatched_amount FROM demo_statement_credits""").fetchone()))
+    return {"demo_only":True,"summary":summary,"requests":transfer_list(c),"credits":[dict(r) for r in c.execute("SELECT * FROM demo_statement_credits ORDER BY imported_at DESC,rowid DESC LIMIT 200")]}
+
+def month_bounds(month):
+    require(isinstance(month,str) and re.fullmatch(r"20[0-9]{2}-(0[1-9]|1[0-2])",month),"Choose a valid month (YYYY-MM).")
+    y,m=map(int,month.split("-"))
+    start=datetime(y,m,1,tzinfo=MU_TZ)
+    end=datetime(y+(m==12),m%12+1,1,tzinfo=MU_TZ)
+    return int(start.timestamp()),int(end.timestamp())
+
+def finance_report(c,month,uid=None,export=False):
+    # Refunds attributed to the original sale month, including later refunds. This is not cash flow.
+    start,end=month_bounds(month)
+    where="WHERE o.created_at>=? AND o.created_at<?"+(" AND o.seller=?" if uid is not None else "")
+    args=(start,end)+((uid,) if uid is not None else ())
+    joins=" FROM orders o LEFT JOIN demo_refunds r ON r.order_id=o.id LEFT JOIN profiles pr ON pr.uid=o.seller "
+    base="""COUNT(*) AS count,COALESCE(SUM(o.amount),0) AS gross,COALESCE(SUM(o.commission),0) AS commission,
+        COALESCE(SUM(r.amount),0) AS refunds,COALESCE(SUM(r.commission),0) AS reversed"""
+    def nets(row):
+        a=dict(row)
+        a["net_sales"]=a["gross"]-a["refunds"];a["net_commission"]=a["commission"]-a["reversed"];a["net_share"]=a["net_sales"]-a["net_commission"]
+        return a
+    totals=nets(c.execute("SELECT "+base+joins+where,args).fetchone())
+    sellers=[nets(r) for r in c.execute("SELECT o.seller,COALESCE(pr.shop,'Seller '||o.seller) AS shop,"+base+joins+where+" GROUP BY o.seller ORDER BY gross DESC,o.seller LIMIT 250",args)]
+    limit=10000 if export else 100
+    rows=[dict(r) for r in c.execute("""SELECT o.id,o.created_at,o.seller,COALESCE(pr.shop,'Seller '||o.seller) AS shop,o.product,o.quantity,o.amount AS gross,o.commission,
+        COALESCE(r.amount,0) AS refunds,COALESCE(r.commission,0) AS reversed,
+        o.amount-COALESCE(r.amount,0) AS net_sales,o.commission-COALESCE(r.commission,0) AS net_commission,
+        o.amount-o.commission-COALESCE(r.amount,0)+COALESCE(r.commission,0) AS net_share,o.delivery_status,o.demo_payment_ref
+        """+joins+where+" ORDER BY o.id DESC LIMIT ?",args+(limit,))]
+    return {"month":month,"demo_only":True,"totals":totals,"sellers":sellers,"orders":rows,"limit":limit,"rows_truncated":totals["count"]>limit}
+
+def finance_csv(c,month,uid=None):
+    report=finance_report(c,month,uid,True)
+    out=io.StringIO(newline=""); w=csv.writer(out)
+    w.writerow(["DEMO ONLY - NOT A BANK OR TAX RECORD","Sale month (Mauritius)",month,"Refunds attributed to original sale date; processing fees excluded"])
+    w.writerow(["Scope","Own seller sales" if uid is not None else "All sellers","Order lines",report["totals"]["count"],"Exported lines",len(report["orders"])])
+    w.writerow(["Gross MUR","Refunds MUR","Original commission MUR","Reversed commission MUR","Net sales MUR","Net VYRO commission MUR","Net seller earnings MUR"])
+    t=report["totals"];w.writerow([f"{t[k]/100:.2f}" for k in ("gross","refunds","commission","reversed","net_sales","net_commission","net_share")])
+    w.writerow([]);w.writerow(["Demo order ID","Sale time MU","Seller ID","Shop","Product","Quantity","Gross MUR","Refunds MUR","Net sales MUR","Net commission MUR","Net seller earnings MUR","Delivery","Demo payment reference"])
+    for r in report["orders"]:
+        w.writerow([r["id"],datetime.fromtimestamp(r["created_at"],MU_TZ).isoformat(),r["seller"],csv_cell(r["shop"]),csv_cell(r["product"]),r["quantity"],
+                    *[f"{r[k]/100:.2f}" for k in ("gross","refunds","net_sales","net_commission","net_share")],r["delivery_status"],csv_cell(r["demo_payment_ref"] or "")])
+    return ("text/csv; charset=utf-8",out.getvalue().encode("utf-8-sig"))
 
 CASE_REASONS={
     "cancellation":("Changed mind","Ordered by mistake","Other demo reason"),
@@ -1046,7 +1218,7 @@ def route(path, post, d, session, device="Browser"):
             # Delivery information is explicitly fictional, not real customer information.
             recipient=clean(d.get("recipient"),80); address=clean(d.get("address"),180); area=clean(d.get("area"),80)
             scenario=d.get("scenario","success")
-            require(isinstance(scenario,str) and scenario in ("success","declined","cancelled"),"Select a valid demo payment outcome")
+            require(isinstance(scenario,str) and scenario in ("success","declined","cancelled","transfer"),"Select a valid demo payment outcome")
             # Preserve the previous success fingerprint for safe retries across upgrades.
             fingerprint=hashlib.sha256(json.dumps([lines,recipient,address,area]+([] if scenario=="success" else [scenario]),ensure_ascii=False).encode()).hexdigest()
             c.execute("BEGIN IMMEDIATE")
@@ -1064,6 +1236,16 @@ def route(path, post, d, session, device="Browser"):
                 verified.append((p,qty))
             ref=demo_ref("D-")
             amount=sum(p["price"]*qty for p,qty in verified)
+            if scenario=="transfer":
+                # No stock reservation, sale, wallet balance or payment record until matched.
+                require(c.execute("SELECT COUNT(*) FROM demo_transfers WHERE buyer=? AND status='pending' AND expires_at>?",(uid,now)).fetchone()[0]<10,"Cancel an outstanding demo transfer before creating another.",409)
+                transfer_ref="BT-D-"+secrets.token_hex(10).upper()
+                snapshots=[{"id":p["id"],"seller":p["uid"],"name":p["name"],"quantity":qty,"price":p["price"]} for p,qty in verified]
+                c.execute("INSERT INTO demo_transfers(ref,buyer,request_key,amount,lines,recipient,address,area,status,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,'pending',?,?)",
+                          (transfer_ref,uid,key,amount,json.dumps(snapshots),recipient,address,area,now,now+86400))
+                result={"ok":True,"payment_status":"awaiting_transfer","transfer_ref":transfer_ref,"amount":amount,"commission":0,"orders":[]}
+                c.execute("INSERT INTO checkouts(uid,request_key,fingerprint,receipt) VALUES(?,?,?,?)",(uid,key,fingerprint,json.dumps(result)))
+                return result
             state="simulated_"+scenario
             if scenario!="success":
                 # Test the unsuccessful payment without reserving stock or recording an order/commission.
@@ -1071,20 +1253,28 @@ def route(path, post, d, session, device="Browser"):
                 c.execute("INSERT INTO demo_payments(ref,buyer,request_key,amount,commission,status,origin,created_at) VALUES(?,?,?,?,0,?,'checkout_demo',?)",(ref,uid,key,amount,state,now))
                 c.execute("INSERT INTO checkouts(uid,request_key,fingerprint,receipt) VALUES(?,?,?,?)",(uid,key,fingerprint,json.dumps(result)))
                 return result
-            checkout_id=secrets.token_hex(8)
-            fee=sum((p["price"]*qty*5+50)//100 for p,qty in verified)
-            c.execute("INSERT INTO demo_payments(ref,buyer,request_key,checkout_id,amount,commission,status,origin,created_at) VALUES(?,?,?,?,?,?,'simulated_success','checkout_demo',?)",(ref,uid,key,checkout_id,amount,fee,now))
-            result={"ok":True,"checkout":checkout_id,"payment_ref":ref,"payment_status":state,"orders":[],"amount":0,"commission":0}
-            for p,qty in verified:
-                amount=p["price"]*qty; commission=(amount*5+50)//100
-                c.execute("UPDATE products SET stock=stock-?,revision=revision+1 WHERE id=?",(qty,p["id"]))
-                oid=c.execute("""INSERT INTO orders(buyer,seller,product,amount,commission,created_at,quantity,unit_price,checkout_id,demo_recipient,demo_address,demo_area,demo_payment_ref)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",(uid,p["uid"],p["name"],amount,commission,now,qty,p["price"],checkout_id,recipient,address,area,ref)).lastrowid
-                c.execute("INSERT INTO order_events(order_id,status,created_at) VALUES(?,?,?)",(oid,"placed",now))
-                notify_order(c,p["uid"],oid,"new_sale",now)
-                result["orders"].append(oid);result["amount"]+=amount;result["commission"]+=commission
+            result=record_demo_sale(c,uid,key,verified,recipient,address,area,now,ref)
             c.execute("INSERT INTO checkouts(uid,request_key,fingerprint,receipt) VALUES(?,?,?,?)",(uid,key,fingerprint,json.dumps(result)))
             return result
+        if path=="/api/transfers" and not post:
+            c.execute("BEGIN")
+            return {"demo_only":True,"items":transfer_list(c,uid)}
+        if path=="/api/transfer/cancel" and post:
+            ref=d.get("ref")
+            require(isinstance(ref,str) and TRANSFER_REF.fullmatch(ref) and d.get("demo_only") is True,"Confirm a fictional transfer cancellation.")
+            c.execute("BEGIN IMMEDIATE")
+            row=c.execute("SELECT * FROM demo_transfers WHERE ref=? AND buyer=?",(ref,uid)).fetchone()
+            require(row,"Demo transfer not found.",404)
+            if row["status"]=="cancelled": return {"ok":True}
+            require(row["status"]=="pending" and row["expires_at"]>now,"Only pending demo transfers can be cancelled.",409)
+            c.execute("UPDATE demo_transfers SET status='cancelled',decided_at=? WHERE ref=?",(now,ref))
+            return {"ok":True}
+        if path.startswith("/api/finance/") and not post:
+            c.execute("BEGIN")
+            return finance_report(c,path.rsplit("/",1)[-1],uid)
+        if path.startswith("/api/finance-export/") and not post:
+            c.execute("BEGIN")
+            return finance_csv(c,path.rsplit("/",1)[-1],uid)
         if path=="/api/orders" and not post:
             c.execute("BEGIN")
             rows=[dict(r) for r in c.execute("""SELECT o.id,o.product,o.amount,o.commission,o.created_at,o.delivery_status,o.updated_at,o.quantity,o.unit_price,o.checkout_id,o.demo_recipient,o.demo_address,o.demo_area,o.demo_payment_ref,o.demo_tracking,
@@ -1238,6 +1428,7 @@ def owner_overview():
         payments=[dict(r) for r in c.execute("""SELECT p.ref,p.buyer,p.checkout_id,p.amount,p.commission,p.status,p.origin,p.created_at,
             (SELECT COUNT(*) FROM orders WHERE demo_payment_ref=p.ref) AS order_count,
             (SELECT COALESCE(SUM(amount),0) FROM demo_refunds WHERE payment_ref=p.ref) AS refunded_amount
+            ,(SELECT ref FROM demo_transfers t WHERE t.payment_ref=p.ref) AS transfer_ref
             FROM demo_payments p ORDER BY p.created_at DESC,p.rowid DESC LIMIT 250""")]
         payouts=[dict(r) for r in c.execute("""SELECT p.ref,p.seller,p.amount,p.status,p.created_at,p.decided_at,u.suspended,
             COALESCE(pr.shop,'Seller '||p.seller) AS shop
@@ -1291,6 +1482,26 @@ def owner_route(path,post,d,token):
         with owner_lock: owner_sessions.pop(owner_token_key(token),None)
         return {"ok":True}
     if path=="overview" and not post: return owner_overview()
+    if path=="transfers" and not post:
+        with db() as c:
+            c.execute("BEGIN")
+            return transfer_overview(c)
+    if path=="transfer/import" and post:
+        require(d.get("demo_only") is True,"Confirm fictional statement data only.")
+        rows=parse_demo_statement(d.get("csv"))
+        with db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            result=import_demo_statement(c,rows,int(time.time()))
+            owner_audit(c,"Import fictional transfer credits",str(len(rows))+" rows; "+str(result["matched"])+" matched, "+str(result["unmatched"])+" unmatched, "+str(result["duplicates"])+" duplicate")
+            return result
+    if path.startswith("finance/") and not post:
+        with db() as c:
+            c.execute("BEGIN")
+            return finance_report(c,path.rsplit("/",1)[-1])
+    if path.startswith("finance-export/") and not post:
+        with db() as c:
+            c.execute("BEGIN")
+            return finance_csv(c,path.rsplit("/",1)[-1])
     if path=="launch" and not post:
         with db() as c:
             c.execute("BEGIN")
@@ -1451,7 +1662,7 @@ def owner_route(path,post,d,token):
     raise Problem("Not found",404)
 
 ASSETS={"/owner":("owner.html","text/html; charset=utf-8"),"/owner.js":("owner.js","application/javascript; charset=utf-8"),"/owner.css":("owner.css","text/css; charset=utf-8"),"/":("index.html","text/html; charset=utf-8"),"/app.js":("app.js","application/javascript; charset=utf-8"),"/live.js":("live.js","application/javascript; charset=utf-8"),"/styles.css":("styles.css","text/css; charset=utf-8"),"/previous-demo.html":("previous-demo.html","text/html; charset=utf-8")}
-ASSETS.update({"/manifest.webmanifest":("manifest.webmanifest","application/manifest+json"),
+ASSETS.update({"/finance.js":("finance.js","application/javascript; charset=utf-8"),"/manifest.webmanifest":("manifest.webmanifest","application/manifest+json"),
                "/sw.js":("sw.js","application/javascript; charset=utf-8"),
                "/icon-192.png":("icon-192.png","image/png"),"/icon-512.png":("icon-512.png","image/png")})
 class Handler(BaseHTTPRequestHandler):
@@ -1506,5 +1717,5 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(500,{"error":"Server error. Try again."})
 if __name__=="__main__":
     port=int(os.environ.get("PORT","8000"))
-    print(f"VYRO LIVE 22.0 private test listening on {port}",flush=True)
+    print(f"VYRO LIVE 23.0 private test listening on {port}",flush=True)
     ThreadingHTTPServer(("0.0.0.0",port),Handler).serve_forever()

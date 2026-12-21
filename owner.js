@@ -1,6 +1,7 @@
 "use strict";
 const $=id=>document.getElementById(id);
 let ownerToken="",snapshot=null,launchSnapshot=null,busy=false;
+let transferOverview=null,ownerFinance=null;
 const fmt=new Intl.NumberFormat("en-MU",{minimumFractionDigits:2,maximumFractionDigits:2});
 const money=n=>"Rs "+fmt.format(Number(n||0)/100);
 const number=n=>Number(n||0).toLocaleString("en-MU");
@@ -9,7 +10,8 @@ function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className
 function label(text,cls=""){return el("span","pill "+cls,text)}
 function msg(text,error=false){const e=$("ownerNotice");e.textContent=text;e.classList.toggle("error",error);e.hidden=!text}
 function showGate(message=""){
- ownerToken="";snapshot=null;launchSnapshot=null;
+ ownerToken="";snapshot=null;launchSnapshot=null;transferOverview=null;ownerFinance=null;if(typeof VyroFinance!=="undefined")VyroFinance.clearPrint();
+ $("ownerTransfers").replaceChildren();$("ownerCredits").replaceChildren();$("ownerFinanceReport").replaceChildren();$("ownerFinanceCsv").disabled=true;$("ownerFinancePrint").disabled=true;$("statementCsv").value="";$("statementDemo").checked=false;txt("statementResult","");
  for(const id of ["ownerOrders","ownerUsers","ownerListings","ownerBroadcasts","ownerAudit","ownerReviews","ownerApplications","ownerPayments","ownerPayouts","ownerCases","ownerLaunchChecks","ownerSupportTickets","ownerRehearsals"])$(id).replaceChildren();
  $("ownerDashboard").hidden=true;$("ownerLogout").hidden=true;$("ownerGate").hidden=false;$("ownerPassword").value="";
  if(message)msg(message,true);else msg("")
@@ -65,7 +67,7 @@ function renderPayments(){
  if(!snapshot)return;
  const q=$("paymentSearch").value.trim().toLowerCase();
  const rows=(snapshot.payments||[]).filter(p=>[p.ref,p.buyer,p.status,p.checkout_id,demoPaymentNames[p.status]].some(v=>String(v??"").toLowerCase().includes(q))).map(p=>[
- longText(p.ref),date(p.created_at),"#"+p.buyer,label(demoPaymentNames[p.status]||p.status,p.status==="simulated_success"?"green":"amber"),p.origin==="historical_demo"?"Imported history":"Demo attempt",money(p.amount),money(p.commission),number(p.order_count),money(p.refunded_amount),longText(p.checkout_id||"—")]);
+ longText(p.ref),date(p.created_at),"#"+p.buyer,label(demoPaymentNames[p.status]||p.status,p.status==="simulated_success"?"green":"amber"),p.transfer_ref?"Matched demo transfer":p.origin==="historical_demo"?"Imported history":"Demo attempt",money(p.amount),money(p.commission),number(p.order_count),money(p.refunded_amount),longText(p.checkout_id||"—")]);
  table("ownerPayments",["Reference","Time (MU)","Buyer","Status","Source","Attempted amount","Commission","Orders","Demo refunded","Checkout"],rows,"No matching demo payments.")
 }
 function renderPayouts(){
@@ -242,9 +244,38 @@ function renderLaunch(){
   rehearsals.append(card)
  }
 }
+async function fetchTransfers(){
+ const session=ownerToken,r=await api("transfers");if(session!==ownerToken)return;
+ transferOverview=r;renderReconcile()
+}
+function renderReconcile(){
+ if(!transferOverview)return;
+ const a=transferOverview.summary;
+ txt("transferPending",number(a.pending));txt("transferAwaiting",money(a.awaiting));txt("transferMatched",money(a.matched_amount));txt("transferUnmatched",number(a.unmatched));
+ table("ownerTransfers",["Reference","Buyer","Expected amount","Status","Created (MU)","Payment"],transferOverview.requests.map(r=>[longText(r.ref),"#"+r.buyer,money(r.amount),label(VyroFinance.states[r.status]||r.status,r.status==="matched"?"green":"amber"),date(r.created_at),longText(r.payment_ref||"—")]),"No fictional transfer requests yet.");
+ table("ownerCredits",["Synthetic ID","Reference","Credit","Result","Imported (MU)"],transferOverview.credits.map(r=>[longText(r.transaction_id),longText(r.reference),money(r.amount),label(VyroFinance.outcomes[r.outcome]||r.outcome,r.outcome==="matched"?"green":"amber"),date(r.imported_at)]),"No synthetic credits imported yet.")
+}
+function sampleStatement(){
+ const requests=(transferOverview?.requests||[]).filter(r=>r.status==="pending").slice(0,200);
+ if(!requests.length)throw Error("No pending fictional transfer requests. Create one at buyer checkout first.");
+ // Stable IDs make repeated sample imports idempotent.
+ return ["demo_transaction_id,reference,amount_mur",...requests.map(r=>"SIM-"+r.ref.slice(5)+","+r.ref+","+(r.amount/100).toFixed(2))].join("\n")
+}
+async function importStatement(){
+ const csv=$("statementCsv").value;const r=await api("transfer/import",{csv,demo_only:$("statementDemo").checked});
+ txt("statementResult",r.matched+" matched · "+r.unmatched+" unmatched · "+r.duplicates+" duplicate row(s) ignored. No real money moved.");
+ $("statementDemo").checked=false;
+ await refresh()
+}
+async function loadOwnerFinance(){
+ const month=$("ownerFinanceMonth").value,session=ownerToken;
+ ownerFinance=null;$("ownerFinanceCsv").disabled=true;$("ownerFinancePrint").disabled=true;$("ownerFinanceReport").replaceChildren();txt("ownerFinanceStatus","Loading monthly demo report…");
+ const r=await api("finance/"+encodeURIComponent(month));if(session!==ownerToken||month!==$("ownerFinanceMonth").value)return;
+ ownerFinance=r;VyroFinance.report($("ownerFinanceReport"),r,true);$("ownerFinanceCsv").disabled=false;$("ownerFinancePrint").disabled=false;txt("ownerFinanceStatus","Report loaded.")
+}
 async function refresh(){
  const session=ownerToken;const [overview,launch]=await Promise.all([api("overview"),api("launch")]);
- if(session!==ownerToken)return;snapshot=overview;launchSnapshot=launch;render();renderLaunch()
+ if(session!==ownerToken)return;snapshot=overview;launchSnapshot=launch;render();renderLaunch();if(!$("reconcile").hidden)await fetchTransfers();if(!$("finance").hidden)await loadOwnerFinance()
 }
 async function unlock(){
  await run(async()=>{
@@ -258,6 +289,7 @@ async function unlock(){
 function switchTab(id){
  for(const x of document.querySelectorAll(".manage-section"))x.hidden=x.id!==id;
  for(const b of document.querySelectorAll("[data-section]")){if(b.dataset.section===id)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current")}
+ if(id==="reconcile")run(fetchTransfers);if(id==="finance")run(loadOwnerFinance);
 }
 async function csvExport(payments=false){
  await run(async()=>{
@@ -267,6 +299,15 @@ async function csvExport(payments=false){
  },"Demo transaction CSV prepared.")
 }
 document.addEventListener("DOMContentLoaded",async()=>{
+ $("ownerFinanceMonth").value=VyroFinance.month();
+ $("ownerFinanceMonth").onchange=()=>{ownerFinance=null;$("ownerFinanceReport").replaceChildren();$("ownerFinanceCsv").disabled=true;$("ownerFinancePrint").disabled=true;txt("ownerFinanceStatus","Load the selected month.")};
+ $("ownerFinanceForm").onsubmit=e=>{e.preventDefault();run(loadOwnerFinance)};
+ $("ownerFinanceCsv").onclick=()=>run(async()=>{if(!ownerFinance)return;const month=ownerFinance.month;const blob=await api("finance-export/"+encodeURIComponent(month),undefined,true);if(ownerToken)VyroFinance.download(blob,"VYRO-demo-finance-"+month+".csv")},"Demo financial CSV prepared.");
+ $("ownerFinancePrint").onclick=()=>{if(ownerFinance)VyroFinance.reportPrint(ownerFinance,true)};
+ $("refreshReconcile").onclick=()=>run(fetchTransfers,"Fictional reconciliation refreshed.");
+ $("fillSynthetic").onclick=()=>run(async()=>{$("statementCsv").value=sampleStatement();$("statementDemo").checked=false},"Fictional sample filled. Review it before importing.");
+ $("downloadSynthetic").onclick=()=>run(async()=>{VyroFinance.download(new Blob([sampleStatement()],{type:"text/csv;charset=utf-8"}),"VYRO-fictional-statement.csv")},"Fictional sample CSV prepared.");
+ $("statementForm").onsubmit=e=>{e.preventDefault();run(importStatement,"Fictional import processed.")};
  $("ownerLogin").onsubmit=e=>{e.preventDefault();unlock()};
  $("ownerLogout").onclick=()=>run(async()=>{try{await api("logout",{})}finally{showGate()}},"Owner dashboard locked.");
  $("reloadOwner").onclick=()=>run(refresh,"Dashboard refreshed.");
