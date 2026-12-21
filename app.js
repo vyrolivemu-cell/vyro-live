@@ -386,7 +386,7 @@ function renderPayments(){
  if(p.refunded_amount)item.append(node("p","rating-line","Demo refunded: "+money(p.refunded_amount)+" · Net: "+money(p.amount-p.refunded_amount)));
  if(p.checkout_id)item.append(node("p","muted","Checkout "+p.checkout_id));
  if(p.transfer_ref)item.append(node("p","muted","Transfer "+p.transfer_ref));
- if(p.status==="simulated_success")item.append(button("Print demo receipt","secondary",()=>VyroFinance.receipt(p)));
+ if(p.status==="simulated_success")item.append(button("Print demo invoice","secondary",()=>printCustomerDocument(p.ref,true)),button("Print demo receipt","secondary",()=>printCustomerDocument(p.ref,false)));
  target.append(item)
  }
 }
@@ -405,27 +405,33 @@ function renderTransfers(){
   }else if(r.status==="matched"){
    card.append(node("p","muted","Demo payment "+r.payment_ref+" · Order(s) "+r.orders.join(", ")),node("p","muted","Demo refunded "+money(r.refunded)),button("View orders","secondary",()=>navigate("orders")));
   }else if(r.status==="exception")card.append(node("p","muted","No order created. Owner can inspect the simulated exception. Start another test with current stock and prices."));
-  card.append(button(r.status==="matched"?"Print demo receipt":"Print demo invoice","secondary",()=>VyroFinance.requestPrint(r)));
+  if(r.status==="matched")card.append(button("Print demo receipt","secondary",()=>printCustomerDocument(r.payment_ref,false)),button("Print demo invoice","secondary",()=>printCustomerDocument(r.payment_ref,true)));
+  else card.append(button("Print demo transfer request","secondary",()=>VyroFinance.requestPrint(r)));
   target.append(card)
  }
 }
 async function loadTransfers(){
  if(!me){transferState=[];renderTransfers();return}const session=token,r=await api("transfers");if(session!==token)return;transferState=r.items;renderTransfers()
 }
+function printCustomerDocument(ref,invoice){
+ task("customer-document",async()=>{requireAccount();const session=token;const doc=await api("payment-document/"+encodeURIComponent(ref));if(session===token)VyroFinance.customerPrint(doc,invoice)},"globalStatus","Demo document prepared.")
+}
+function invalidateSellerFinance(){
+ sellerFinance=null;$("sellerFinanceCsv").disabled=true;$("sellerFinancePrint").disabled=true;$("sellerFinanceReport").replaceChildren();status("sellerFinanceStatus","Load the selected period.")
+}
 async function loadSellerFinance(){
- requireAccount();const month=$("sellerFinanceMonth").value,session=token;
- sellerFinance=null;$("sellerFinanceCsv").disabled=true;$("sellerFinancePrint").disabled=true;$("sellerFinanceReport").replaceChildren();
- status("sellerFinanceStatus","Loading monthly demo statement…");
- const r=await api("finance/"+encodeURIComponent(month));if(session!==token||month!==$("sellerFinanceMonth").value)return;
- sellerFinance=r;VyroFinance.report($("sellerFinanceReport"),r);$("sellerFinanceCsv").disabled=false;$("sellerFinancePrint").disabled=false;status("sellerFinanceStatus","Statement loaded.")
+ requireAccount();const selected=VyroFinance.reportAnchor("sellerFinance"),session=token;
+ invalidateSellerFinance();status("sellerFinanceStatus","Loading demo statement…");
+ const r=await api("finance-period/"+selected.path);if(session!==token||selected.path!==VyroFinance.reportAnchor("sellerFinance").path)return;
+ sellerFinance={...r,requestPath:selected.path};VyroFinance.report($("sellerFinanceReport"),r);$("sellerFinanceCsv").disabled=false;$("sellerFinancePrint").disabled=false;status("sellerFinanceStatus","Statement loaded.")
 }
 async function sellerFinanceExport(){
  if(!sellerFinance)return;
- const month=sellerFinance.month,session=token;
- const r=await fetch("/api/finance-export/"+encodeURIComponent(month),{credentials:"same-origin",cache:"no-store",headers:{"X-Vyro-Token":session}});
+ const data=sellerFinance,session=token;
+ const r=await fetch("/api/finance-period-export/"+data.requestPath,{credentials:"same-origin",cache:"no-store",headers:{"X-Vyro-Token":session}});
  if(!r.ok)throw Error("Unable to export statement. Sign in and try again.");
- const blob=await r.blob();if(session!==token)return;
- VyroFinance.download(blob,"VYRO-demo-seller-"+month+".csv")
+ const blob=await r.blob();if(session!==token||data!==sellerFinance)return;
+ VyroFinance.download(blob,"VYRO-demo-seller-"+data.start+"-"+data.end+".csv")
 }
 function restorePayout(){if(pendingPayout||!me)return;try{const x=JSON.parse(sessionStorage.getItem("vyro18-payout")||"null");if(x?.uid===me.id&&x.request&&typeof x.request.key==="string"&&Number.isSafeInteger(x.request.amount))pendingPayout=x.request}catch{}}
 function savePayout(){try{if(me&&pendingPayout)sessionStorage.setItem("vyro18-payout",JSON.stringify({uid:me.id,request:pendingPayout}));else sessionStorage.removeItem("vyro18-payout")}catch{}}
@@ -717,8 +723,9 @@ function bind(){
  $("caseForm").onsubmit=e=>{e.preventDefault();submitCase()};
  $("paymentScenario").onchange=renderCart;
  $("refreshTransfers").onclick=()=>task("transfer-refresh",loadTransfers,"globalStatus","Demo transfers refreshed.");
- $("sellerFinanceMonth").value=VyroFinance.month();
- $("sellerFinanceMonth").onchange=()=>{sellerFinance=null;$("sellerFinanceReport").replaceChildren();$("sellerFinanceCsv").disabled=true;$("sellerFinancePrint").disabled=true;status("sellerFinanceStatus","Load the selected month.")};
+ VyroFinance.periodInput("sellerFinance");
+ $("sellerFinancePeriod").onchange=()=>{VyroFinance.periodInput("sellerFinance");invalidateSellerFinance()};
+ $("sellerFinanceMonth").onchange=invalidateSellerFinance;
  $("sellerFinanceForm").onsubmit=e=>{e.preventDefault();task("seller-finance",loadSellerFinance,"sellerFinanceStatus","Statement loaded.")};
  $("sellerFinanceCsv").onclick=()=>task("seller-finance-export",sellerFinanceExport,"sellerFinanceStatus","Demo CSV prepared.");
  $("sellerFinancePrint").onclick=()=>{if(sellerFinance)VyroFinance.reportPrint(sellerFinance)};

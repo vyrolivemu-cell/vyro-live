@@ -2,10 +2,10 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#11111b"><meta name="robots" content="noindex,nofollow"><title>VYRO LIVE | Owner dashboard</title><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/owner.css"><link rel="icon" href="data:,"><script defer src="/finance.js"></script><script defer src="/owner.js"></script>
+<meta name="theme-color" content="#11111b"><meta name="robots" content="noindex,nofollow"><title>VYRO LIVE | Owner dashboard</title><link rel="stylesheet" href="/styles.css?v=24"><link rel="stylesheet" href="/owner.css"><link rel="icon" href="data:,"><script defer src="/finance.js?v=24"></script><script defer src="/owner.js?v=24"></script>
 </head>
 <body class="owner-body">
-<header class="owner-top"><a class="logo" href="/">VYRO<span>LIVE</span></a><div class="owner-header-actions"><span class="owner-lock">Owner portal · 23.0</span><a href="/" class="quiet">Marketplace ↗</a><button id="ownerLogout" class="quiet" hidden>Lock dashboard</button></div></header>
+<header class="owner-top"><a class="logo" href="/">VYRO<span>LIVE</span></a><div class="owner-header-actions"><span class="owner-lock">Owner portal · 24.0</span><a href="/" class="quiet">Marketplace ↗</a><button id="ownerLogout" class="quiet" hidden>Lock dashboard</button></div></header>
 <main class="owner-main">
 <div id="ownerNotice" class="notice" hidden role="status" aria-live="polite"></div>
 <section id="ownerGate" class="gate">
@@ -43,11 +43,20 @@
  <button class="primary" type="submit">Import and match demo credits</button></form><p id="statementResult" class="muted" role="status"></p></div>
  <h3>Transfer requests</h3><p class="muted">Latest 200 · pending first. Stock is not reserved.</p><div id="ownerTransfers"></div>
  <h3>Statement credit log</h3><p class="muted">Latest 200 unique credits · unmatched entries remain in the exception log; no automatic partial, excess or late payment handling.</p><div id="ownerCredits"></div></section>
- <section id="finance" class="manage-section panel" hidden><h2>Monthly finance reports</h2>
- <p class="notice">Demo records only. All sellers' original sale-month totals in Mauritius time. Refunds adjust original month. Excludes taxes, actual processing charges and payouts. Not cash flow or bank statements.</p>
- <form id="ownerFinanceForm" class="finance-controls"><label>Sale month (MU)<input id="ownerFinanceMonth" type="month" required></label><button class="primary" type="submit">Load report</button></form>
+ <section id="finance" class="manage-section panel" hidden><h2>Finance reports</h2>
+ <p class="notice">Demo records only. Original sale-period totals in Mauritius time. Refunds adjust the original sale date. Excludes taxes, actual processing charges and payouts. Not cash flow or bank statements.</p>
+ <form id="ownerFinanceForm" class="finance-controls"><label>Report period<select id="ownerFinancePeriod"><option value="day">Daily</option><option value="week">Weekly (Mon–Sun)</option><option value="month" selected>Monthly</option></select></label><label><span id="ownerFinanceDateLabel">Sale month (MU)</span><input id="ownerFinanceMonth" type="month" required></label><label>Seller ID (optional)<input id="ownerFinanceSeller" type="number" min="1" max="9999999999" step="1" placeholder="All sellers"></label><button class="primary" type="submit">Load report</button></form>
  <div class="finance-actions"><button class="secondary" id="ownerFinanceCsv" disabled>Export CSV (Excel)</button><button class="secondary" id="ownerFinancePrint" disabled>Print / save PDF</button></div>
- <p id="ownerFinanceStatus" role="status" class="muted"></p><div id="ownerFinanceReport"></div></section>
+ <p id="ownerFinanceStatus" role="status" class="muted"></p><div id="ownerFinanceReport"></div>
+ <article class="case-panel business-estimate" id="businessEstimate">
+ <h3>Platform cost &amp; earnings estimate</h3>
+ <p class="muted">What-if planning only, for all sellers in the selected period. Enter hypothetical fees and total operating expenses. No fee is collected from buyers or sellers; actual accounting is unchanged. Fees apply once per successful simulated payment, including payments later refunded. No taxes or payout expenses are included. Inputs are not saved.</p>
+ <form id="estimateForm" class="finance-controls">
+ <label>Processing rate (%)<input id="estimateRate" type="number" min="0" max="100" step="0.01" value="0" required></label>
+ <label>Fixed fee per payment (Rs)<input id="estimateFixed" type="number" min="0" max="10000" step="0.01" value="0" required></label>
+ <label>Other expenses for period (Rs)<input id="estimateExpenses" type="number" min="0" max="99999999" step="0.01" value="0" required></label>
+ <button class="primary" type="submit" id="estimateCalculate">Calculate estimate</button>
+ </form><p id="estimateStatus" class="muted" role="status"></p><div id="estimateResult"></div><button class="secondary" id="estimatePrint" disabled>Print / save estimate PDF</button></article></section>
  <section id="launch" class="manage-section panel" hidden>
 <div class="section-head"><div><h2>Commercial launch preparation</h2><p class="muted">Owner checklist for external reviews. Recording a review is not independent certification or a decision to go live.</p></div></div>
 <div class="launch-lock"><strong>Private preview · Commercial launch disabled</strong><p>Payment gateway not connected. No real money, seller identity verification or real delivery. All checklist entries are notes only and cannot enable commercial features.</p></div>

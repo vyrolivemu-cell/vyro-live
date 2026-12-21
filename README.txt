@@ -1,24 +1,81 @@
-VYRO LIVE 23.0 — Bank transfer rehearsal & financial reporting
+VYRO LIVE 24.0 — Business & financial reporting
 21 December 2026 | PRIVATE TEST ONLY | Mauritius, MUR
 
-DEPLOY V23
+DEPLOY V24
 1. End test broadcasts. Back up your existing demo database securely.
    Keep persistent /data, VYRO_DB and every existing Render secret.
    Do not upload the database, .env, secret values or passwords to GitHub.
-2. Extract this NEW ZIP into a NEW folder named VYRO23.
-   Confirm README.txt says VYRO LIVE 23.0. Upload all 16 files (including
-   NEW finance.js and updated Dockerfile) to the existing repository:
+2. Extract this NEW ZIP into a NEW folder named VYRO24.
+   Confirm README.txt says VYRO LIVE 24.0. Upload all 16 files (including
+   updated finance.js; keep Dockerfile too) to the existing repository:
    https://github.com/vyrolivemu-cell/vyro-live/upload/main
-   Commit to main: VYRO LIVE 23.0 upgrade.
+   Commit to main: VYRO LIVE 24.0 upgrade.
 3. Wait for Render to show green Live. If needed, Manual Deploy >
    Deploy latest commit once. Refresh with Ctrl+F5 on laptop.
-   Open https://vyro-live-2lvj.onrender.com/?v=23
-   Confirm 23.0 on laptop and phone. Close/reopen the installed web app
+   Open https://vyro-live-2lvj.onrender.com/?v=24
+   Confirm 24.0 on laptop and phone. Close/reopen the installed web app
    online to fetch the update. No new environment variables needed.
 4. Owner dashboard: compare Database ID, existing accounts, orders,
    demo payments, payouts, refunds and seller approvals. If the ID
    unexpectedly changed, stop and investigate storage configuration.
    Confirm the old instant-demo checkout and video/audio work.
+
+PHASE 24 — BUSINESS & ACCOUNTING REHEARSAL
+Local tests passed: actual V23 database migration/restart, previous
+checkout and reconciliation tests, owner and seller authorisation,
+day/week/month filters, CSV exports, customer document authorisation,
+fee rounding/counting, declined payment exclusion, refund totals,
+estimate isolation, prior live signaling, support and account features.
+JS DOM mocks tested period inputs and print documents. Actual new
+browser rendering / printing and real media streams still need your
+laptop and phone tests. No deployment or bank connection was made here.
+No actual bank or gateway, tax invoice, real charge or payment operation.
+There are no database schema changes: Version 23 records are reused.
+1. Owner > Finance reports. Choose Daily, Weekly (Monday–Sunday), or
+   Monthly, and a sale date/month (Mauritius time). Weekly uses any day
+   in the desired week. Load report. With the current four demo order
+   lines in December 2026, expected net sales Rs 5,500, commission
+   Rs 275, net seller earnings Rs 5,225, assuming no further test events.
+   Daily 21 Dec should show the new Rs 1,500 order, commission Rs 75.
+   Seller ID is optional: leave blank for all, or enter a seller ID from
+   the Seller breakdown (e.g. 1). Load report, export CSV, print/save PDF.
+   Each seller can open Orders or Demo earnings & payouts > Sales &
+   commission statement; own sales only. Original and reversed commission
+   are visible in order lines and exported reports, along with net figures.
+   Refunds adjust the original sale date, not the refund date or cash flow.
+   Existing monthly APIs remain available; no past accounting is changed.
+2. The owner report includes Platform cost & earnings estimate. Select
+   a period, enter an illustrative processing rate (%), a fixed fee per
+   successful payment (Rs), and total other expenses for that period (Rs).
+   Calculate estimate; it always uses all sellers, even when the report
+   is filtered to a seller. It counts one fee per successful demo payment
+   (including refunded payments), not per order line. Fees are rounded
+   per payment to the nearest cent, assumed not returned after refunds,
+   and applied uniformly to all payment methods for illustration. The
+   result is net VYRO commission less estimated fees and expense input;
+   it is not actual profit, a bank quotation, tax advice or a cash ledger.
+   Inputs are not stored; change them to compare scenarios. Print / save
+   estimate PDF. Example using December's Rs 7,000 gross successful
+   payments: 2% with zero fixed fee and Rs 100 other expenses yields
+   Rs 140 hypothetical fees and Rs 35 estimated operating result, if
+   all previous test amounts and dates remain unchanged.
+   No fee is charged to customers, deducted from sellers or posted to
+   accounts. Buyer-paid fees would require separately approved rules.
+3. Buyer > Orders > Payment history > successful payment. Choose Print
+   demo invoice or Print demo receipt. New itemised print documents include
+   demo payment reference, checkout/transfer reference where applicable,
+   order IDs, current seller shop name, quantity, unit price, original
+   amount, refunds, net simulated amount, and available fictional delivery
+   details. The documents are loaded from buyer-authorised server records
+   and are marked SIMULATION ONLY, not tax invoices or proof of payment.
+   Matched transfer screen also offers the two print buttons. Pending
+   transfers print a request only, never a receipt.
+4. Retest V23 transfer matching, payout/refund and order tracking. Check
+   owner launch readiness remains disabled. Recover original Render login
+   before commercial launch; do not make a new service. If auto-deploy
+   works, verify version 24.0 and database ID on the existing service.
+   Back up the original persistent database securely. Do not upload bank
+   details, login credentials, or any real customer data.
 
 PHASE 23 — DEMO BANK TRANSFER REHEARSAL
 IMPORTANT: No real bank account, actual bank statement, real funds, or
@@ -69,20 +126,20 @@ The following process is entirely fictional and does not prove a real payment.
    transfer. The credit log is an exercise, not a balance sheet.
    Buyer can cancel an unexpired pending request. No stock reservation.
 
-PHASE 23 — MONTHLY DEMO REPORTS & PRINTING
+PHASE 23 — EXISTING DEMO REPORTS & PRINTING
 - Owner > Finance reports: select month and Load report. Gross sales,
   demo refunds, net sales, original/reversed/net 5% commission and net
   seller earnings are computed from existing and newly matched orders.
   Seller breakdown is capped at 250 shops; order detail displays latest
   100 rows; total figures cover all dated matching orders in that month.
 - Seller: Orders > Seller statement, or Demo earnings & payouts >
-  Monthly seller statement. See only your own sales, never other shops'
+  Sales & commission statement. See only your own sales, never other shops'
   private figures. These reports attribute refunds (even later refunds)
   to the original sale month in Mauritius time, not actual cash flow.
   Records without an original sale date are not assigned to a month.
   No tax calculations, actual bank charges, real earnings, or payout
-  settlement statements are included. Proposed seller-borne bank fees
-  remain subject to agreement; no buyer surcharge implemented.
+  settlement statements are included. No bank fee
+  allocation or buyer surcharge is implemented.
 - Export CSV (Excel): financial totals and up to 10,000 order lines.
   No real bank data. Print / save PDF uses native browser printing;
   select Save as PDF where supported. Print demo receipt is also in

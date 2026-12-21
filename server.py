@@ -1,4 +1,4 @@
-"""VYRO LIVE 23.0 — password-protected single-instance test service."""
+"""VYRO LIVE 24.0 — password-protected single-instance test service."""
 import csv, io, base64, hashlib, hmac, json, os, secrets, sqlite3, threading, time
 from contextlib import contextmanager
 from pathlib import Path
@@ -776,9 +776,31 @@ def month_bounds(month):
     end=datetime(y+(m==12),m%12+1,1,tzinfo=MU_TZ)
     return int(start.timestamp()),int(end.timestamp())
 
-def finance_report(c,month,uid=None,export=False):
+def period_bounds(kind,anchor):
+    require(kind in ("day","week","month"),"Choose day, week or month.")
+    if kind=="month":
+        start,end=month_bounds(anchor)
+    else:
+        require(isinstance(anchor,str) and re.fullmatch(r"20[0-9]{2}-[0-9]{2}-[0-9]{2}",anchor),"Choose a valid date.")
+        try: date=datetime.strptime(anchor,"%Y-%m-%d").replace(tzinfo=MU_TZ)
+        except ValueError: raise Problem("Choose a valid date.")
+        start_date=date-timedelta(days=date.weekday()) if kind=="week" else date
+        start,end=int(start_date.timestamp()),int((start_date+timedelta(days=7 if kind=="week" else 1)).timestamp())
+    first=datetime.fromtimestamp(start,MU_TZ).strftime("%Y-%m-%d")
+    last=datetime.fromtimestamp(end-1,MU_TZ).strftime("%Y-%m-%d")
+    return start,end,first,last
+
+def finance_scope(c,value):
+    if value=="all": return None
+    require(isinstance(value,str) and re.fullmatch(r"[1-9][0-9]{0,9}",value),"Enter a valid seller ID.")
+    uid=int(value)
+    require(c.execute("SELECT 1 FROM users WHERE id=?",(uid,)).fetchone(),"Seller not found.",404)
+    return uid
+
+def finance_report(c,month,uid=None,export=False,kind="month"):
+
     # Refunds attributed to the original sale month, including later refunds. This is not cash flow.
-    start,end=month_bounds(month)
+    start,end,first,last=period_bounds(kind,month)
     where="WHERE o.created_at>=? AND o.created_at<?"+(" AND o.seller=?" if uid is not None else "")
     args=(start,end)+((uid,) if uid is not None else ())
     joins=" FROM orders o LEFT JOIN demo_refunds r ON r.order_id=o.id LEFT JOIN profiles pr ON pr.uid=o.seller "
@@ -796,20 +818,66 @@ def finance_report(c,month,uid=None,export=False):
         o.amount-COALESCE(r.amount,0) AS net_sales,o.commission-COALESCE(r.commission,0) AS net_commission,
         o.amount-o.commission-COALESCE(r.amount,0)+COALESCE(r.commission,0) AS net_share,o.delivery_status,o.demo_payment_ref
         """+joins+where+" ORDER BY o.id DESC LIMIT ?",args+(limit,))]
-    return {"month":month,"demo_only":True,"totals":totals,"sellers":sellers,"orders":rows,"limit":limit,"rows_truncated":totals["count"]>limit}
+    scope="All sellers"
+    if uid is not None:
+        scope_row=c.execute("SELECT COALESCE(pr.shop,'Seller '||u.id) AS shop FROM users u LEFT JOIN profiles pr ON pr.uid=u.id WHERE u.id=?",(uid,)).fetchone()
+        scope=(scope_row["shop"] if scope_row else "Seller")+" #"+str(uid)
+    return {"month":month,"period":kind,"start":first,"end":last,"scope":scope,"seller_id":uid,"demo_only":True,"totals":totals,"sellers":sellers,"orders":rows,"limit":limit,"rows_truncated":totals["count"]>limit}
 
-def finance_csv(c,month,uid=None):
-    report=finance_report(c,month,uid,True)
+def finance_csv(c,month,uid=None,kind="month"):
+    report=finance_report(c,month,uid,True,kind)
     out=io.StringIO(newline=""); w=csv.writer(out)
-    w.writerow(["DEMO ONLY - NOT A BANK OR TAX RECORD","Sale month (Mauritius)",month,"Refunds attributed to original sale date; processing fees excluded"])
-    w.writerow(["Scope","Own seller sales" if uid is not None else "All sellers","Order lines",report["totals"]["count"],"Exported lines",len(report["orders"])])
+    w.writerow(["DEMO ONLY - NOT A BANK OR TAX RECORD","Sale month (Mauritius)" if kind=="month" else "Sale "+kind+" (Mauritius)",month,"Refunds attributed to original sale date; processing fees excluded","Period start",report["start"],"Period end",report["end"]])
+    w.writerow(["Scope","Individual seller sales" if uid is not None else "All sellers","Order lines",report["totals"]["count"],"Exported lines",len(report["orders"]),"Seller scope",csv_cell(report["scope"])])
     w.writerow(["Gross MUR","Refunds MUR","Original commission MUR","Reversed commission MUR","Net sales MUR","Net VYRO commission MUR","Net seller earnings MUR"])
     t=report["totals"];w.writerow([f"{t[k]/100:.2f}" for k in ("gross","refunds","commission","reversed","net_sales","net_commission","net_share")])
-    w.writerow([]);w.writerow(["Demo order ID","Sale time MU","Seller ID","Shop","Product","Quantity","Gross MUR","Refunds MUR","Net sales MUR","Net commission MUR","Net seller earnings MUR","Delivery","Demo payment reference"])
+    w.writerow([]);w.writerow(["Demo order ID","Sale time MU","Seller ID","Shop","Product","Quantity","Gross MUR","Refunds MUR","Net sales MUR","Original commission MUR","Reversed commission MUR","Net commission MUR","Net seller earnings MUR","Delivery","Demo payment reference"])
     for r in report["orders"]:
         w.writerow([r["id"],datetime.fromtimestamp(r["created_at"],MU_TZ).isoformat(),r["seller"],csv_cell(r["shop"]),csv_cell(r["product"]),r["quantity"],
-                    *[f"{r[k]/100:.2f}" for k in ("gross","refunds","net_sales","net_commission","net_share")],r["delivery_status"],csv_cell(r["demo_payment_ref"] or "")])
+                    *[f"{r[k]/100:.2f}" for k in ("gross","refunds","net_sales","commission","reversed","net_commission","net_share")],r["delivery_status"],csv_cell(r["demo_payment_ref"] or "")])
     return ("text/csv; charset=utf-8",out.getvalue().encode("utf-8-sig"))
+
+def decimal_hundredths(value,maximum,label):
+    # Strict decimal string, exact integer hundredths; no floating-point currency.
+    require(isinstance(value,str) and re.fullmatch(r"[0-9]{1,8}(?:\.[0-9]{1,2})?",value),label+" must be a non-negative number with up to 2 decimal places.")
+    whole,_,fraction=value.partition(".")
+    units=int(whole)*100+int((fraction+"00")[:2])
+    require(units<=maximum,label+" is above the simulation limit.")
+    return units
+
+def finance_estimate(c,d):
+    require(d.get("demo_only") is True,"Confirm this is a hypothetical estimate.")
+    kind,anchor=d.get("period"),d.get("anchor")
+    start,end,first,last=period_bounds(kind,anchor)
+    rate=decimal_hundredths(d.get("rate"),10000,"Estimated percentage")
+    fixed=decimal_hundredths(d.get("fixed"),1000000,"Fixed fee per payment")
+    expenses=decimal_hundredths(d.get("expenses"),9999999900,"Other period expenses")
+    # One fee per successful fictional payment, not per item. Fees assumed retained after refunds.
+    # All payment methods included uniformly for planning; not an actual fee schedule or a ledger.
+    stat=c.execute("""SELECT COUNT(*) AS count,COALESCE(SUM(amount),0) AS gross,
+        COALESCE(SUM((amount*?+5000)/10000+?),0) AS fees
+        FROM demo_payments WHERE status='simulated_success' AND created_at>=? AND created_at<?""",(rate,fixed,start,end)).fetchone()
+    t=finance_report(c,anchor,kind=kind)["totals"]
+    return {"demo_only":True,"period":kind,"start":first,"end":last,"rate_bp":rate,"fixed":fixed,"expenses":expenses,
+        "payment_count":stat["count"],"payment_gross":stat["gross"],"estimated_fees":stat["fees"],
+        "gross":t["gross"],"refunds":t["refunds"],"net_sales":t["net_sales"],"net_commission":t["net_commission"],
+        "estimated_result":t["net_commission"]-stat["fees"]-expenses}
+
+def customer_document(c,uid,ref):
+    require(isinstance(ref,str) and 1<=len(ref)<=100,"Invalid payment reference.")
+    p=c.execute("""SELECT ref,amount,created_at,checkout_id,origin,status,
+        (SELECT ref FROM demo_transfers t WHERE t.payment_ref=p.ref) AS transfer_ref
+        FROM demo_payments p WHERE ref=? AND buyer=? AND status='simulated_success'""",(ref,uid)).fetchone()
+    require(p,"Demo payment not found.",404)
+    rows=[dict(r) for r in c.execute("""SELECT o.id,o.product,o.quantity,o.unit_price,o.amount,o.delivery_status,
+        COALESCE(pr.shop,'Seller '||o.seller) AS shop,o.seller,o.demo_recipient,o.demo_address,o.demo_area,
+        COALESCE(r.amount,0) AS refund,r.ref AS refund_ref
+        FROM orders o LEFT JOIN profiles pr ON pr.uid=o.seller LEFT JOIN demo_refunds r ON r.order_id=o.id
+        WHERE o.demo_payment_ref=? AND o.buyer=? ORDER BY o.id LIMIT 251""",(ref,uid))]
+    require(rows,"No demo order lines found.",404)
+    require(len(rows)<=250,"Too many order lines to print; use the payment history.",409)
+    refund=sum(r["refund"] for r in rows)
+    return {"demo_only":True,"payment":dict(p),"orders":rows,"refunds":refund,"net":p["amount"]-refund}
 
 CASE_REASONS={
     "cancellation":("Changed mind","Ordered by mistake","Other demo reason"),
@@ -1269,6 +1337,15 @@ def route(path, post, d, session, device="Browser"):
             require(row["status"]=="pending" and row["expires_at"]>now,"Only pending demo transfers can be cancelled.",409)
             c.execute("UPDATE demo_transfers SET status='cancelled',decided_at=? WHERE ref=?",(now,ref))
             return {"ok":True}
+        if path.startswith("/api/payment-document/") and not post:
+            c.execute("BEGIN")
+            return customer_document(c,uid,path.rsplit("/",1)[-1])
+        if (path.startswith("/api/finance-period/") or path.startswith("/api/finance-period-export/")) and not post:
+            parts=path.split("/")
+            require(len(parts)==5,"Invalid report period.")
+            kind,anchor=parts[3:]
+            c.execute("BEGIN")
+            return finance_csv(c,anchor,uid,kind) if parts[2]=="finance-period-export" else finance_report(c,anchor,uid,kind=kind)
         if path.startswith("/api/finance/") and not post:
             c.execute("BEGIN")
             return finance_report(c,path.rsplit("/",1)[-1],uid)
@@ -1494,6 +1571,18 @@ def owner_route(path,post,d,token):
             result=import_demo_statement(c,rows,int(time.time()))
             owner_audit(c,"Import fictional transfer credits",str(len(rows))+" rows; "+str(result["matched"])+" matched, "+str(result["unmatched"])+" unmatched, "+str(result["duplicates"])+" duplicate")
             return result
+    if (path.startswith("finance-period/") or path.startswith("finance-period-export/")) and not post:
+        parts=path.split("/")
+        require(len(parts)==4,"Invalid report period.")
+        kind,anchor,scope=parts[1:]
+        with db() as c:
+            c.execute("BEGIN")
+            uid=finance_scope(c,scope)
+            return finance_csv(c,anchor,uid,kind) if parts[0]=="finance-period-export" else finance_report(c,anchor,uid,kind=kind)
+    if path=="finance-estimate" and post:
+        with db() as c:
+            c.execute("BEGIN")
+            return finance_estimate(c,d)
     if path.startswith("finance/") and not post:
         with db() as c:
             c.execute("BEGIN")
@@ -1717,5 +1806,5 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(500,{"error":"Server error. Try again."})
 if __name__=="__main__":
     port=int(os.environ.get("PORT","8000"))
-    print(f"VYRO LIVE 23.0 private test listening on {port}",flush=True)
+    print(f"VYRO LIVE 24.0 private test listening on {port}",flush=True)
     ThreadingHTTPServer(("0.0.0.0",port),Handler).serve_forever()

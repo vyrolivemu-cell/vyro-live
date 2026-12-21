@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#11111b"><meta name="robots" content="noindex,nofollow"><title>VYRO LIVE | Live shopping</title>
-<link rel="stylesheet" href="/styles.css"><link rel="icon" href="/icon-192.png"><link rel="apple-touch-icon" href="/icon-192.png"><link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
-<script defer src="/finance.js"></script><script defer src="/app.js"></script><script defer src="/live.js"></script>
+<link rel="stylesheet" href="/styles.css?v=24"><link rel="icon" href="/icon-192.png"><link rel="apple-touch-icon" href="/icon-192.png"><link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
+<script defer src="/finance.js?v=24"></script><script defer src="/app.js?v=24"></script><script defer src="/live.js"></script>
 </head>
 <body>
 <div class="shell">
@@ -14,11 +14,11 @@
 <button data-nav="studio"><span class="navicon">＋</span> Studio</button>
 <button data-nav="orders"><span class="navicon">▤</span> Orders</button>
 <button data-nav="account"><span class="navicon">●</span> Account</button>
-</nav><div class="side-footer"><span class="dot"></span> Private preview 23.0<br> Mauritius · MUR</div></aside>
+</nav><div class="side-footer"><span class="dot"></span> Private preview 24.0<br> Mauritius · MUR</div></aside>
 <div class="main">
 <header class="topbar"><a class="logo mobile-logo" href="#" data-nav="discover">VYRO<span>LIVE</span></a><p class="desktop-title" id="desktopTitle">Explore</p><div class="header-actions"><button class="cart-link updates-link" data-nav="notifications" id="updatesLink" aria-label="Updates" hidden>Updates <span id="updatesCount">0</span></button><button class="cart-link" data-nav="cart" aria-label="Shopping cart">Cart <span id="cartCount">0</span></button><button class="accountLink" data-nav="account"><span class="avatar" id="avatar">V</span><span id="accountLabel">Sign in</span></button></div></header>
 <main>
-<div class="preview-line"><span class="dot"></span> Private test · No real payments <span class="version">23.0</span></div>
+<div class="preview-line"><span class="dot"></span> Private test · No real payments <span class="version">24.0</span></div>
 <div id="globalStatus" class="notice" hidden role="status" aria-live="polite"></div>
 <section class="view" id="discover">
 <div class="headline"><div><p class="eyebrow">SHOP DIFFERENTLY</p><h1>Discover something good.</h1></div><button class="quiet" id="refresh">Refresh</button></div>
@@ -117,9 +117,9 @@
  <div class="finance-actions"><button class="secondary" data-nav="cart">Open cart</button><button class="secondary" data-nav="orders">View orders</button></div>
  <div class="panel" id="transferList"></div></section>
  <section class="view" id="finance" hidden>
- <div class="headline"><div><h1>Monthly seller statement</h1><p class="muted">Your own demo sales · MUR</p></div></div>
- <p class="notice">Simulation only. Refunds adjust the original sale month, not cash flow. Figures exclude taxes, processing costs and payouts.</p>
- <div class="panel"><form id="sellerFinanceForm" class="finance-controls"><label>Sale month (MU)<input id="sellerFinanceMonth" type="month" required></label><button class="primary" type="submit">Load statement</button></form>
+ <div class="headline"><div><h1>Seller sales &amp; commission statement</h1><p class="muted">Your own demo sales · MUR</p></div></div>
+ <p class="notice">Simulation only. Refunds adjust the original sale date, not cash flow. Figures exclude taxes, processing costs and payouts.</p>
+ <div class="panel"><form id="sellerFinanceForm" class="finance-controls"><label>Statement period<select id="sellerFinancePeriod"><option value="day">Daily</option><option value="week">Weekly (Mon–Sun)</option><option value="month" selected>Monthly</option></select></label><label><span id="sellerFinanceDateLabel">Sale month (MU)</span><input id="sellerFinanceMonth" type="month" required></label><button class="primary" type="submit">Load statement</button></form>
  <div class="finance-actions"><button id="sellerFinanceCsv" class="secondary" disabled>Export CSV (Excel)</button><button id="sellerFinancePrint" class="secondary" disabled>Print / save PDF</button></div><p id="sellerFinanceStatus" class="muted" role="status"></p><div id="sellerFinanceReport"></div></div>
  </section><section class="view" id="wallet" hidden>
 <div class="headline"><div><h1>Demo earnings &amp; payouts</h1><p class="muted">Mauritian rupees · simulated only</p></div><button class="quiet" id="refreshWallet">Refresh</button></div>
@@ -129,7 +129,7 @@
 <div class="panel wallet-panel">
 <div class="wallet-balance"><span class="muted" id="walletAvailableLabel">Available for demo payout</span><strong id="walletAvailable">Rs 0.00</strong><p class="muted">Delivered sales after commission and refunds, less pending and completed demo payouts.</p></div>
 <div class="seller-kpis"><div><span>Total seller earnings</span><strong id="walletEarned">Rs 0.00</strong></div><div><span>Awaiting delivery</span><strong id="walletDelivery">Rs 0.00</strong></div><div><span>Requested demo payouts</span><strong id="walletReserved">Rs 0.00</strong></div><div><span>Completed demo payouts</span><strong id="walletCompleted">Rs 0.00</strong></div></div>
-<p id="walletRefundSummary" class="refund-summary muted"></p><p id="walletHold" class="notice" hidden></p><button class="secondary" data-nav="finance">Monthly seller statement</button> <button class="primary" id="requestPayout" type="button" disabled>Request demo payout</button><p class="muted" id="payoutStatus" role="status"></p>
+<p id="walletRefundSummary" class="refund-summary muted"></p><p id="walletHold" class="notice" hidden></p><button class="secondary" data-nav="finance">Sales &amp; commission statement</button> <button class="primary" id="requestPayout" type="button" disabled>Request demo payout</button><p class="muted" id="payoutStatus" role="status"></p>
 </div>
 <div class="section-head"><h2>Demo payout history</h2><span class="muted">Latest 100</span></div><div class="panel" id="payoutList"></div>
 </div></section>

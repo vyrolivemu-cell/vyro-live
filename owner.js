@@ -1,7 +1,7 @@
 "use strict";
 const $=id=>document.getElementById(id);
 let ownerToken="",snapshot=null,launchSnapshot=null,busy=false;
-let transferOverview=null,ownerFinance=null;
+let transferOverview=null,ownerFinance=null,ownerEstimate=null;
 const fmt=new Intl.NumberFormat("en-MU",{minimumFractionDigits:2,maximumFractionDigits:2});
 const money=n=>"Rs "+fmt.format(Number(n||0)/100);
 const number=n=>Number(n||0).toLocaleString("en-MU");
@@ -10,7 +10,7 @@ function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className
 function label(text,cls=""){return el("span","pill "+cls,text)}
 function msg(text,error=false){const e=$("ownerNotice");e.textContent=text;e.classList.toggle("error",error);e.hidden=!text}
 function showGate(message=""){
- ownerToken="";snapshot=null;launchSnapshot=null;transferOverview=null;ownerFinance=null;if(typeof VyroFinance!=="undefined")VyroFinance.clearPrint();
+ ownerToken="";snapshot=null;launchSnapshot=null;transferOverview=null;ownerFinance=null;clearEstimate();$("estimateRate").value="0";$("estimateFixed").value="0";$("estimateExpenses").value="0";$("ownerFinanceSeller").value="";if(typeof VyroFinance!=="undefined")VyroFinance.clearPrint();
  $("ownerTransfers").replaceChildren();$("ownerCredits").replaceChildren();$("ownerFinanceReport").replaceChildren();$("ownerFinanceCsv").disabled=true;$("ownerFinancePrint").disabled=true;$("statementCsv").value="";$("statementDemo").checked=false;txt("statementResult","");
  for(const id of ["ownerOrders","ownerUsers","ownerListings","ownerBroadcasts","ownerAudit","ownerReviews","ownerApplications","ownerPayments","ownerPayouts","ownerCases","ownerLaunchChecks","ownerSupportTickets","ownerRehearsals"])$(id).replaceChildren();
  $("ownerDashboard").hidden=true;$("ownerLogout").hidden=true;$("ownerGate").hidden=false;$("ownerPassword").value="";
@@ -267,11 +267,28 @@ async function importStatement(){
  $("statementDemo").checked=false;
  await refresh()
 }
+function clearEstimate(){
+ ownerEstimate=null;$("estimateResult").replaceChildren();$("estimatePrint").disabled=true;txt("estimateStatus","")
+}
+function invalidateOwnerFinance(){
+ ownerFinance=null;$("ownerFinanceCsv").disabled=true;$("ownerFinancePrint").disabled=true;$("ownerFinanceReport").replaceChildren();clearEstimate();txt("ownerFinanceStatus","Load the selected period.")
+}
+function ownerSelection(){const p=VyroFinance.reportAnchor("ownerFinance"),scope=$("ownerFinanceSeller").value||"all";return {...p,scope,path:p.path+"/"+encodeURIComponent(scope)}}
 async function loadOwnerFinance(){
- const month=$("ownerFinanceMonth").value,session=ownerToken;
- ownerFinance=null;$("ownerFinanceCsv").disabled=true;$("ownerFinancePrint").disabled=true;$("ownerFinanceReport").replaceChildren();txt("ownerFinanceStatus","Loading monthly demo report…");
- const r=await api("finance/"+encodeURIComponent(month));if(session!==ownerToken||month!==$("ownerFinanceMonth").value)return;
- ownerFinance=r;VyroFinance.report($("ownerFinanceReport"),r,true);$("ownerFinanceCsv").disabled=false;$("ownerFinancePrint").disabled=false;txt("ownerFinanceStatus","Report loaded.")
+ const selected=ownerSelection(),session=ownerToken;
+ invalidateOwnerFinance();txt("ownerFinanceStatus","Loading demo report…");
+ const r=await api("finance-period/"+selected.path);if(session!==ownerToken||selected.path!==ownerSelection().path)return;
+ ownerFinance={...r,requestPath:selected.path};VyroFinance.report($("ownerFinanceReport"),r,true);$("ownerFinanceCsv").disabled=false;$("ownerFinancePrint").disabled=false;txt("ownerFinanceStatus","Report loaded.")
+}
+async function calculateEstimate(){
+ const {kind,anchor,path}=ownerSelection(),session=ownerToken;
+ clearEstimate();
+ const inputs={period:kind,anchor,demo_only:true,rate:$("estimateRate").value,fixed:$("estimateFixed").value,expenses:$("estimateExpenses").value};
+ const signature=()=>JSON.stringify([ownerSelection().path,$("estimateRate").value,$("estimateFixed").value,$("estimateExpenses").value]);
+ const initial=signature();txt("estimateStatus","Calculating hypothetical fees…");
+ const r=await api("finance-estimate",inputs);
+ if(session!==ownerToken||initial!==signature())return;
+ ownerEstimate=r;VyroFinance.estimateView($("estimateResult"),r);$("estimatePrint").disabled=false;txt("estimateStatus","Estimate calculated for all sellers.")
 }
 async function refresh(){
  const session=ownerToken;const [overview,launch]=await Promise.all([api("overview"),api("launch")]);
@@ -299,11 +316,15 @@ async function csvExport(payments=false){
  },"Demo transaction CSV prepared.")
 }
 document.addEventListener("DOMContentLoaded",async()=>{
- $("ownerFinanceMonth").value=VyroFinance.month();
- $("ownerFinanceMonth").onchange=()=>{ownerFinance=null;$("ownerFinanceReport").replaceChildren();$("ownerFinanceCsv").disabled=true;$("ownerFinancePrint").disabled=true;txt("ownerFinanceStatus","Load the selected month.")};
+ VyroFinance.periodInput("ownerFinance");
+ $("ownerFinancePeriod").onchange=()=>{VyroFinance.periodInput("ownerFinance");invalidateOwnerFinance()};
+ $("ownerFinanceMonth").onchange=invalidateOwnerFinance;$("ownerFinanceSeller").oninput=invalidateOwnerFinance;
  $("ownerFinanceForm").onsubmit=e=>{e.preventDefault();run(loadOwnerFinance)};
- $("ownerFinanceCsv").onclick=()=>run(async()=>{if(!ownerFinance)return;const month=ownerFinance.month;const blob=await api("finance-export/"+encodeURIComponent(month),undefined,true);if(ownerToken)VyroFinance.download(blob,"VYRO-demo-finance-"+month+".csv")},"Demo financial CSV prepared.");
+ $("ownerFinanceCsv").onclick=()=>run(async()=>{if(!ownerFinance)return;const data=ownerFinance,session=ownerToken;const blob=await api("finance-period-export/"+data.requestPath,undefined,true);if(session===ownerToken&&data===ownerFinance)VyroFinance.download(blob,"VYRO-demo-finance-"+data.start+"-"+data.end+".csv")},"Demo financial CSV prepared.");
  $("ownerFinancePrint").onclick=()=>{if(ownerFinance)VyroFinance.reportPrint(ownerFinance,true)};
+ for(const id of ["estimateRate","estimateFixed","estimateExpenses"])$(id).oninput=clearEstimate;
+ $("estimateForm").onsubmit=e=>{e.preventDefault();run(calculateEstimate)};
+ $("estimatePrint").onclick=()=>{if(ownerEstimate)VyroFinance.estimatePrint(ownerEstimate)};
  $("refreshReconcile").onclick=()=>run(fetchTransfers,"Fictional reconciliation refreshed.");
  $("fillSynthetic").onclick=()=>run(async()=>{$("statementCsv").value=sampleStatement();$("statementDemo").checked=false},"Fictional sample filled. Review it before importing.");
  $("downloadSynthetic").onclick=()=>run(async()=>{VyroFinance.download(new Blob([sampleStatement()],{type:"text/csv;charset=utf-8"}),"VYRO-fictional-statement.csv")},"Fictional sample CSV prepared.");
