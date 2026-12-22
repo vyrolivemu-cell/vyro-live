@@ -130,6 +130,7 @@ function renderApplications(){
  const state=u.seller_status,actions=el("div","seller-owner-actions");
  function add(name,what,warn){actions.append(action(name,what==="revoke"||what==="reject",()=>moderation("seller",{id:u.id,action:what},warn,"Seller status updated.")))}
  if(state==="pending"){if(!u.suspended)add("Approve","approve","Approve this demo seller to list products and go live?");add("Reject","reject","Reject this demo application? The user can apply again.")}
+ if(state==="approved"&&!u.suspended)actions.append(action(u.featured?"Unfeature shop":"Feature shop",false,()=>moderation("feature",{kind:"shop",id:u.id,featured:!u.featured},"Change shop feature placement?","Shop feature updated.")));
  if(state==="approved"){add("Revoke","revoke","Revoke selling access? Listings become unavailable and live broadcasts end; existing orders remain viewable.");if(!u.suspended)add(u.seller_reviewed?"Remove demo review":"Mark demo reviewed",u.seller_reviewed?"unreview":"review",u.seller_reviewed?"Remove the shop's demo review marker?":"Confirm you have reviewed the fictional shop details. This is not real identity verification.")}
  if(state==="revoked"&&!u.suspended)add("Restore selling","restore","Restore this user's selling access?");
  const identity=el("div","long-cell");identity.append(el("strong","",u.shop),el("p","muted",u.email),el("p","muted",u.bio||"No description"));
@@ -140,11 +141,14 @@ function renderApplications(){
 function renderListings(){
  if(!snapshot)return;
  const q=$("listingSearch").value.trim().toLowerCase();
- const rows=snapshot.listings.filter(p=>[p.id,p.name,p.shop,p.seller].some(x=>String(x).toLowerCase().includes(q))).map(p=>[
+ const rows=snapshot.listings.filter(p=>[p.id,p.name,p.shop,p.seller].some(x=>String(x).toLowerCase().includes(q))).map(p=>{
+ const actions=el("div","seller-owner-actions");
+ if(p.featured||(!p.hidden&&!p.paused&&!p.suspended&&p.seller_status==="approved"&&p.stock>0))actions.append(action(p.featured?"Unfeature":"Feature",false,()=>moderation("feature",{kind:"product",id:p.id,featured:!p.featured},"Change product feature placement?","Product feature updated.")));
+ return [
  "#"+p.id,longText(p.name+" · "+(p.category||"Other")),longText(p.shop),money(p.price),number(p.stock),
  p.hidden?label("Hidden","red"):p.suspended?label("Seller suspended","amber"):p.seller_status!=="approved"?label("Selling restricted","amber"):p.paused?label("Seller paused","amber"):label("Visible","green"),
- action(p.hidden?"Restore":"Hide",!p.hidden,()=>moderation("listing",{id:p.id,hidden:!p.hidden},p.hidden?"Restore this listing? It will remain unavailable if its seller is suspended.":"Hide this listing? Buyers cannot purchase it and its active broadcasts will end.",p.hidden?"Listing restored.":"Listing hidden."))
- ]);
+ (actions.append(action(p.hidden?"Restore":"Hide",!p.hidden,()=>moderation("listing",{id:p.id,hidden:!p.hidden},p.hidden?"Restore this listing? It will remain unavailable if its seller is suspended.":"Hide this listing? Buyers cannot purchase it and its active broadcasts will end.",p.hidden?"Listing restored.":"Listing hidden."))),actions)
+ ]});
  table("ownerListings",["ID","Product","Shop","Price","Stock","Status","Action"],rows,"No matching products.")
 }
 function renderBroadcasts(){

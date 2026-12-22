@@ -1,4 +1,4 @@
-"""VYRO LIVE 24.0 — password-protected single-instance test service."""
+"""VYRO LIVE 25.0 — password-protected single-instance test service."""
 import csv, io, base64, hashlib, hmac, json, os, secrets, sqlite3, threading, time
 from contextlib import contextmanager
 from pathlib import Path
@@ -89,6 +89,10 @@ with db() as c:
         ("orders","demo_recipient","TEXT"),
         ("orders","demo_address","TEXT"),
         ("orders","demo_area","TEXT"),
+        ("orders","promo_code","TEXT"),
+        ("orders","original_unit_price","INTEGER"),
+        ("users","featured","INTEGER NOT NULL DEFAULT 0"),
+        ("products","featured","INTEGER NOT NULL DEFAULT 0"),
     ):
         if column not in [r["name"] for r in c.execute(f"PRAGMA table_info({table})")]:
             c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
@@ -234,6 +238,22 @@ with db() as c:
     c.execute("CREATE INDEX IF NOT EXISTS demo_transfer_buyer ON demo_transfers(buyer,created_at)")
     c.execute("CREATE INDEX IF NOT EXISTS demo_credit_time ON demo_statement_credits(imported_at)")
 
+    # V25: additive marketplace growth tables; existing orders and balances are unchanged.
+    c.executescript("""
+    CREATE TABLE IF NOT EXISTS scheduled_events(
+      id INTEGER PRIMARY KEY, seller INTEGER NOT NULL REFERENCES users(id),
+      title TEXT NOT NULL, start_at INTEGER NOT NULL, product INTEGER REFERENCES products(id),
+      created_at INTEGER NOT NULL, cancelled INTEGER NOT NULL DEFAULT 0);
+    CREATE INDEX IF NOT EXISTS schedule_start ON scheduled_events(start_at,cancelled);
+    CREATE TABLE IF NOT EXISTS demo_promos(
+      code TEXT PRIMARY KEY, seller INTEGER NOT NULL REFERENCES users(id),
+      percent INTEGER NOT NULL CHECK(percent BETWEEN 1 AND 50),
+      expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1);
+    CREATE INDEX IF NOT EXISTS promo_seller ON demo_promos(seller);
+    CREATE INDEX IF NOT EXISTS follows_seller ON follows(seller);
+    CREATE INDEX IF NOT EXISTS likes_product ON likes(pid);
+    """)
+
 class Problem(Exception):
     def __init__(self, message, status=400):
         self.message, self.status = message, status
@@ -287,7 +307,7 @@ def limit_auth(action, identity):
 
 def public_shop(c, uid, seller):
     row=c.execute("""SELECT u.id,COALESCE(p.shop,'Seller '||u.id) AS shop,
-        COALESCE(p.bio,'') AS bio,u.seller_reviewed,
+        COALESCE(p.bio,'') AS bio,u.seller_reviewed,u.featured,
         (SELECT COUNT(*) FROM follows WHERE seller=u.id) AS followers,
         EXISTS(SELECT 1 FROM follows WHERE seller=u.id AND uid=?) AS following,
         (SELECT COUNT(*) FROM products WHERE uid=u.id AND hidden=0 AND paused=0) AS product_count,
@@ -298,8 +318,8 @@ def public_shop(c, uid, seller):
     require(row,"Shop unavailable",404)
     return dict(row)
 
-def product_list(c, uid, only=None, ids=None, public=False, cat=None):
-    sql = """SELECT p.id,p.uid AS seller,p.name,p.price,p.stock,p.hidden,p.paused,p.revision,p.category,p.description,
+def product_list(c, uid, only=None, ids=None, public=False, cat=None, saved=False, featured=False):
+    sql = """SELECT p.id,p.uid AS seller,p.name,p.price,p.stock,p.hidden,p.paused,p.revision,p.category,p.description,p.featured,
              COALESCE(pr.shop,'Seller '||p.uid) AS shop,COALESCE(pr.bio,'') AS bio,u.seller_reviewed AS seller_reviewed,
              ((p.hidden=0 AND p.paused=0 AND u.suspended=0 AND u.seller_status='approved') AND EXISTS(SELECT 1 FROM photos WHERE pid=p.id)) AS has_photo,
              EXISTS(SELECT 1 FROM photos WHERE pid=p.id) AS photo_exists,
@@ -314,11 +334,77 @@ def product_list(c, uid, only=None, ids=None, public=False, cat=None):
     else: sql+=" WHERE 1=1"
     if only is None or public: sql+=" AND p.hidden=0 AND p.paused=0 AND u.suspended=0 AND u.seller_status='approved'"
     if cat is not None: sql+=" AND p.category=?";params.append(cat)
+    if saved: sql+=" AND EXISTS(SELECT 1 FROM likes WHERE pid=p.id AND uid=?)";params.append(uid)
+    if featured: sql+=" AND p.featured=1 AND p.stock>0"
     if ids is not None:
         if not ids: return []
         sql+=" AND p.id IN ("+",".join("?" for _ in ids)+")"
         params.extend(ids)
     return [dict(r) for r in c.execute(sql+" ORDER BY p.id DESC LIMIT 100",params)]
+
+def event_list(c, now, seller=None, event_id=None):
+    sql="""SELECT e.id,e.seller,e.title,e.start_at,e.product,e.cancelled,
+      COALESCE(pr.shop,'Seller '||e.seller) AS shop,
+      CASE WHEN p.hidden=0 AND p.paused=0 THEN p.name ELSE NULL END AS product_name
+      FROM scheduled_events e JOIN users u ON u.id=e.seller
+      LEFT JOIN profiles pr ON pr.uid=e.seller LEFT JOIN products p ON p.id=e.product
+      WHERE u.suspended=0 AND u.seller_status='approved'"""
+    args=[]
+    if seller is not None:
+        sql+=" AND e.seller=?";args.append(seller)
+        return [dict(r) for r in c.execute(sql+" ORDER BY e.start_at DESC LIMIT 100",args)]
+    # Announcements remain visible for two hours after the scheduled start; never imply a real broadcast.
+    sql+=" AND e.cancelled=0 AND e.start_at>=?";args.append(now-7200)
+    if event_id is not None: sql+=" AND e.id=?";args.append(event_id)
+    return [dict(r) for r in c.execute(sql+" ORDER BY e.start_at ASC LIMIT 100",args)]
+
+def mu_future(value, now):
+    require(type(value)==int and now+60<=value<=now+90*86400,
+            "Choose a Mauritius date/time at least one minute and at most 90 days ahead.")
+    return value
+
+def promo_code(value):
+    code=clean(value,24,3).upper()
+    require(re.fullmatch(r"[A-Z0-9][A-Z0-9-]{2,23}",code),"Use 3–24 letters, numbers or hyphens.")
+    return code
+
+def cart_lines(items):
+    require(isinstance(items,list) and 1<=len(items)<=25,"Cart must contain between 1 and 25 products")
+    lines=[];ids=set()
+    for item in items:
+        require(isinstance(item,dict),"Invalid cart line")
+        pid=item.get("id");qty=item.get("quantity");price=item.get("expected_price")
+        require(type(pid)==int and 0<pid<=2**63-1 and type(qty)==int and 1<=qty<=99 and type(price)==int and 0<price<=100000000,"Invalid quantity or price")
+        require(pid not in ids,"Duplicate cart product")
+        ids.add(pid);lines.append((pid,qty,price))
+    return sorted(lines)
+
+def validate_cart(c,uid,lines):
+    verified=[]
+    for pid,qty,price in lines:
+        p=c.execute("SELECT p.* FROM products p JOIN users u ON p.uid=u.id WHERE p.id=? AND p.hidden=0 AND p.paused=0 AND u.suspended=0 AND u.seller_status='approved'",(pid,)).fetchone()
+        require(p and p["uid"]!=uid,"A cart product is unavailable or belongs to you.",409)
+        require(p["price"]==price,"A price changed. Refresh your cart and review before buying.",409)
+        require(p["stock"]>=qty,"Insufficient stock for "+p["name"]+". Refresh your cart.",409)
+        verified.append((p,qty))
+    return verified
+
+def apply_promo(c,verified,code,now):
+    offer=c.execute("SELECT * FROM demo_promos WHERE code=? AND active=1 AND expires_at>?",(code,now)).fetchone()
+    require(offer,"Demo code unavailable or expired.",409)
+    result=[];discount=0
+    for p,qty in verified:
+        p=dict(p)
+        if p["uid"]==offer["seller"]:
+            original=p["price"]
+            # Whole cents; round the discounted unit price half-up, minimum one cent.
+            p["price"]=max(1,(original*(100-offer["percent"])+50)//100)
+            if p["price"]<original:
+                p.update(original_unit_price=original,promo_code=code)
+                discount+=(original-p["price"])*qty
+        result.append((p,qty))
+    require(discount>0,"This code does not discount any products in your cart.",409)
+    return result,discount
 
 # Cloudflare credentials are issued only after marketplace sign-in.
 # Never return, log, or store the long-lived TURN key secret in the database.
@@ -636,7 +722,13 @@ def seller_dashboard(c, uid, now):
         COALESCE(SUM(CASE WHEN hidden=0 AND paused=0 AND stock=0 THEN 1 ELSE 0 END),0) AS soldout
         FROM products WHERE uid=?""",(uid,)).fetchone())
     rating=dict(c.execute("SELECT COUNT(*) AS count,AVG(rating) AS average FROM reviews WHERE seller=? AND hidden=0",(uid,)).fetchone())
-    return {"periods":result,"fulfillment":fulfillment,"inventory":inventory,"rating":rating}
+    audience={
+        "followers":c.execute("SELECT COUNT(*) FROM follows WHERE seller=?",(uid,)).fetchone()[0],
+        "likes":c.execute("SELECT COUNT(*) FROM likes l JOIN products p ON p.id=l.pid WHERE p.uid=? AND p.hidden=0 AND p.paused=0",(uid,)).fetchone()[0],
+        "upcoming_events":c.execute("SELECT COUNT(*) FROM scheduled_events WHERE seller=? AND cancelled=0 AND start_at>=?",(uid,now)).fetchone()[0],
+        "active_codes":c.execute("SELECT COUNT(*) FROM demo_promos WHERE seller=? AND active=1 AND expires_at>?",(uid,now)).fetchone()[0],
+        "discounted_lines":c.execute("SELECT COUNT(*) FROM orders WHERE seller=? AND promo_code IS NOT NULL",(uid,)).fetchone()[0]}
+    return {"periods":result,"fulfillment":fulfillment,"inventory":inventory,"rating":rating,"audience":audience}
 
 def seller_reviews(c, seller):
     require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0 AND seller_status='approved'",(seller,)).fetchone(),"Shop unavailable",404)
@@ -661,6 +753,8 @@ def record_demo_sale(c, uid, key, verified, recipient, address, area, now, ref):
         c.execute("UPDATE products SET stock=stock-?,revision=revision+1 WHERE id=?",(qty,p["id"]))
         oid=c.execute("""INSERT INTO orders(buyer,seller,product,amount,commission,created_at,quantity,unit_price,checkout_id,demo_recipient,demo_address,demo_area,demo_payment_ref)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",(uid,p["uid"],p["name"],amount,commission,now,qty,p["price"],checkout_id,recipient,address,area,ref)).lastrowid
+        if isinstance(p,dict) and p.get("promo_code"):
+            c.execute("UPDATE orders SET promo_code=?,original_unit_price=? WHERE id=?",(p["promo_code"],p["original_unit_price"],oid))
         c.execute("INSERT INTO order_events(order_id,status,created_at) VALUES(?,?,?)",(oid,"placed",now))
         notify_order(c,p["uid"],oid,"new_sale",now)
         result["orders"].append(oid);result["amount"]+=amount;result["commission"]+=commission
@@ -740,8 +834,12 @@ def import_demo_statement(c,rows,now):
                     outcome="matched"
                     for item in json.loads(t["lines"]):
                         p=c.execute("SELECT p.* FROM products p JOIN users u ON p.uid=u.id WHERE p.id=? AND p.hidden=0 AND p.paused=0 AND u.suspended=0 AND u.seller_status='approved'",(item["id"],)).fetchone()
-                        if not p or p["uid"]!=item["seller"] or p["uid"]==t["buyer"] or p["name"]!=item["name"] or p["price"]!=item["price"] or p["stock"]<item["quantity"]:
+                        if not p or p["uid"]!=item["seller"] or p["uid"]==t["buyer"] or p["name"]!=item["name"] or p["price"]!=item.get("original_unit_price",item["price"]) or p["stock"]<item["quantity"]:
                             outcome="listing_changed";break
+                        # A valid transfer quote locks its discount until its existing 24-hour expiry.
+                        # Listing price, ownership, availability and stock still must match.
+                        if item.get("promo_code"):
+                            p=dict(p);p.update(price=item["price"],original_unit_price=item["original_unit_price"],promo_code=item["promo_code"])
                         verified.append((p,item["quantity"]))
                 if outcome=="matched":
                     payment_ref=demo_ref("D-")
@@ -869,7 +967,7 @@ def customer_document(c,uid,ref):
         (SELECT ref FROM demo_transfers t WHERE t.payment_ref=p.ref) AS transfer_ref
         FROM demo_payments p WHERE ref=? AND buyer=? AND status='simulated_success'""",(ref,uid)).fetchone()
     require(p,"Demo payment not found.",404)
-    rows=[dict(r) for r in c.execute("""SELECT o.id,o.product,o.quantity,o.unit_price,o.amount,o.delivery_status,
+    rows=[dict(r) for r in c.execute("""SELECT o.id,o.product,o.quantity,o.unit_price,o.amount,o.delivery_status,o.original_unit_price,o.promo_code,
         COALESCE(pr.shop,'Seller '||o.seller) AS shop,o.seller,o.demo_recipient,o.demo_address,o.demo_area,
         COALESCE(r.amount,0) AS refund,r.ref AS refund_ref
         FROM orders o LEFT JOIN profiles pr ON pr.uid=o.seller LEFT JOIN demo_refunds r ON r.order_id=o.id
@@ -992,6 +1090,20 @@ def route(path, post, d, session, device="Browser"):
             close_moderated_rooms(user=user["id"])
             return {"ok":True}
         if path=="/api/products" and not post: return product_list(c,uid)
+        if path=="/api/growth" and not post:
+            return {"products":product_list(c,uid,featured=True)[:12],
+                    "shops":[public_shop(c,uid,r["id"]) for r in c.execute("SELECT id FROM users WHERE featured=1 AND suspended=0 AND seller_status='approved' ORDER BY id DESC LIMIT 12")],
+                    "events":event_list(c,now)[:12]}
+        if path=="/api/events" and not post: return event_list(c,now)
+        if path.startswith("/api/event/") and not post:
+            event_id=path.rsplit("/",1)[-1]
+            require(event_id.isdecimal() and len(event_id)<=18,"Event unavailable",404)
+            events=event_list(c,now,event_id=int(event_id));require(events,"Event unavailable or ended",404)
+            return events[0]
+        if path.startswith("/api/product/") and not post and path.rsplit("/",1)[-1].isdecimal():
+            pid=path.rsplit("/",1)[-1];require(len(pid)<=18,"Product unavailable",404)
+            rows=product_list(c,uid,ids=[int(pid)]);require(rows,"Product unavailable",404)
+            return rows[0]
         if path.startswith("/api/category/") and not post:
             index=path.rsplit("/",1)[-1]
             require(index.isdecimal() and len(index)<=2 and int(index)<len(CATEGORIES),"Category not found",404)
@@ -1010,6 +1122,45 @@ def route(path, post, d, session, device="Browser"):
             require(img,"Image not found",404)
             return ("image/jpeg",img["jpeg"])
         require(uid,"Sign in first",401)
+        if path=="/api/saved" and not post:
+            return {"products":product_list(c,uid,saved=True),
+              "shops":[public_shop(c,uid,r["seller"]) for r in c.execute("SELECT f.seller FROM follows f JOIN users u ON u.id=f.seller WHERE f.uid=? AND u.suspended=0 AND u.seller_status='approved' ORDER BY f.seller DESC LIMIT 100",(uid,))]}
+        if path=="/api/seller/growth" and not post:
+            approved_seller(c,uid)
+            return {"events":event_list(c,now,seller=uid),
+                    "promos":[dict(r) for r in c.execute("SELECT code,percent,expires_at,active,created_at,(SELECT COUNT(*) FROM orders WHERE promo_code=demo_promos.code) AS uses FROM demo_promos WHERE seller=? ORDER BY created_at DESC LIMIT 100",(uid,))]}
+        if path=="/api/seller/event" and post:
+            c.execute("BEGIN IMMEDIATE");active_session(c,uid,session);approved_seller(c,uid)
+            title=clean(d.get("title"),100,3);start=mu_future(d.get("start_at"),now);pid=d.get("product")
+            require(pid is None or (type(pid)==int and c.execute("SELECT id FROM products WHERE id=? AND uid=? AND hidden=0 AND paused=0",(pid,uid)).fetchone()),"Choose your own visible listing.")
+            require(c.execute("SELECT COUNT(*) FROM scheduled_events WHERE seller=? AND cancelled=0 AND start_at>=?",(uid,now)).fetchone()[0]<20,"Upcoming show limit reached.",409)
+            require(c.execute("SELECT COUNT(*) FROM scheduled_events WHERE seller=? AND created_at>=?",(uid,now-86400)).fetchone()[0]<30,"Daily show announcement limit reached.",429)
+            event=c.execute("INSERT INTO scheduled_events(seller,title,start_at,product,created_at) VALUES(?,?,?,?,?)",(uid,title,start,pid,now)).lastrowid
+            return {"id":event}
+        if path=="/api/seller/event/cancel" and post:
+            c.execute("BEGIN IMMEDIATE");active_session(c,uid,session);approved_seller(c,uid)
+            eid=d.get("id");require(type(eid)==int and 0<eid<=2**63-1,"Invalid show")
+            require(c.execute("UPDATE scheduled_events SET cancelled=1 WHERE id=? AND seller=?",(eid,uid)).rowcount,"Show unavailable",404)
+            return {"ok":True}
+        if path=="/api/seller/promo" and post:
+            code=promo_code(d.get("code"));percent=d.get("percent");expires=mu_future(d.get("expires_at"),now)
+            require(type(percent)==int and 1<=percent<=50,"Choose a discount of 1–50%.")
+            c.execute("BEGIN IMMEDIATE");active_session(c,uid,session);approved_seller(c,uid)
+            require(c.execute("SELECT COUNT(*) FROM demo_promos WHERE seller=? AND active=1 AND expires_at>?",(uid,now)).fetchone()[0]<20,"Active code limit reached.",409)
+            require(c.execute("SELECT COUNT(*) FROM demo_promos WHERE seller=? AND created_at>=?",(uid,now-86400)).fetchone()[0]<30,"Daily code limit reached.",429)
+            require(not c.execute("SELECT 1 FROM demo_promos WHERE code=?",(code,)).fetchone(),"Code already used. Choose another unique code.",409)
+            c.execute("INSERT INTO demo_promos(code,seller,percent,expires_at,created_at) VALUES(?,?,?,?,?)",(code,uid,percent,expires,now))
+            return {"code":code}
+        if path=="/api/seller/promo/disable" and post:
+            code=promo_code(d.get("code"))
+            c.execute("BEGIN IMMEDIATE");active_session(c,uid,session);approved_seller(c,uid)
+            require(c.execute("UPDATE demo_promos SET active=0 WHERE code=? AND seller=?",(code,uid)).rowcount,"Code unavailable",404)
+            return {"ok":True}
+        if path=="/api/promo/preview" and post:
+            code=promo_code(d.get("code"));lines=cart_lines(d.get("items"))
+            c.execute("BEGIN");verified=validate_cart(c,uid,lines)
+            discounted,discount=apply_promo(c,verified,code,now)
+            return {"code":code,"discount":discount,"amount":sum(p["price"]*qty for p,qty in discounted)}
         if path=="/api/support" and not post:
             return {"items":support_list(c,uid)}
         if path=="/api/support" and post:
@@ -1272,43 +1423,35 @@ def route(path, post, d, session, device="Browser"):
         if path=="/api/checkout" and post:
             key=clean(d.get("key"),64,16)
             require(all(ch in "0123456789abcdef-" for ch in key),"Invalid checkout key")
-            items=d.get("items")
-            require(isinstance(items,list) and 1<=len(items)<=25,"Cart must contain between 1 and 25 products")
-            lines=[]; ids=set()
-            for item in items:
-                require(isinstance(item,dict),"Invalid cart line")
-                pid=item.get("id"); qty=item.get("quantity"); price=item.get("expected_price")
-                require(type(pid)==int and pid>0 and type(qty)==int and 1<=qty<=99 and type(price)==int and 0<price<=100000000,"Invalid quantity or price")
-                require(pid not in ids,"Duplicate cart product")
-                ids.add(pid);lines.append((pid,qty,price))
-            lines.sort()
+            lines=cart_lines(d.get("items"))
             require(d.get("demo_only") is True,"Confirm that this is a simulated checkout")
             # Delivery information is explicitly fictional, not real customer information.
             recipient=clean(d.get("recipient"),80); address=clean(d.get("address"),180); area=clean(d.get("area"),80)
             scenario=d.get("scenario","success")
             require(isinstance(scenario,str) and scenario in ("success","declined","cancelled","transfer"),"Select a valid demo payment outcome")
             # Preserve the previous success fingerprint for safe retries across upgrades.
-            fingerprint=hashlib.sha256(json.dumps([lines,recipient,address,area]+([] if scenario=="success" else [scenario]),ensure_ascii=False).encode()).hexdigest()
+            code=promo_code(d["promo_code"]) if "promo_code" in d else None
+            quoted=d.get("promo_total")
+            require(code is None or (type(quoted)==int and quoted>0),"Apply the demo code and review the discounted total.")
+            fingerprint=hashlib.sha256(json.dumps([lines,recipient,address,area]+([] if scenario=="success" else [scenario])+([] if code is None else [code,quoted]),ensure_ascii=False).encode()).hexdigest()
             c.execute("BEGIN IMMEDIATE")
             require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0",(uid,)).fetchone(),"Account unavailable",403)
             prior=c.execute("SELECT fingerprint,receipt FROM checkouts WHERE uid=? AND request_key=?",(uid,key)).fetchone()
             if prior:
                 require(hmac.compare_digest(prior["fingerprint"],fingerprint),"Checkout key already used with different details",409)
                 return json.loads(prior["receipt"])
-            verified=[]
-            for pid,qty,price in lines:
-                p=c.execute("SELECT p.* FROM products p JOIN users u ON p.uid=u.id WHERE p.id=? AND p.hidden=0 AND p.paused=0 AND u.suspended=0 AND u.seller_status='approved'",(pid,)).fetchone()
-                require(p and p["uid"]!=uid,"A cart product is unavailable or belongs to you.",409)
-                require(p["price"]==price,"A price changed. Refresh your cart and review before buying.",409)
-                require(p["stock"]>=qty,"Insufficient stock for "+p["name"]+". Refresh your cart.",409)
-                verified.append((p,qty))
+            verified=validate_cart(c,uid,lines)
+            if code:
+                verified,_=apply_promo(c,verified,code,now)
+                require(sum(p["price"]*qty for p,qty in verified)==quoted,"Demo discount changed. Apply the code again and review the total.",409)
             ref=demo_ref("D-")
             amount=sum(p["price"]*qty for p,qty in verified)
             if scenario=="transfer":
                 # No stock reservation, sale, wallet balance or payment record until matched.
                 require(c.execute("SELECT COUNT(*) FROM demo_transfers WHERE buyer=? AND status='pending' AND expires_at>?",(uid,now)).fetchone()[0]<10,"Cancel an outstanding demo transfer before creating another.",409)
                 transfer_ref="BT-D-"+secrets.token_hex(10).upper()
-                snapshots=[{"id":p["id"],"seller":p["uid"],"name":p["name"],"quantity":qty,"price":p["price"]} for p,qty in verified]
+                snapshots=[{"id":p["id"],"seller":p["uid"],"name":p["name"],"quantity":qty,"price":p["price"],
+                            **({"promo_code":p["promo_code"],"original_unit_price":p["original_unit_price"]} if isinstance(p,dict) and p.get("promo_code") else {})} for p,qty in verified]
                 c.execute("INSERT INTO demo_transfers(ref,buyer,request_key,amount,lines,recipient,address,area,status,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,'pending',?,?)",
                           (transfer_ref,uid,key,amount,json.dumps(snapshots),recipient,address,area,now,now+86400))
                 result={"ok":True,"payment_status":"awaiting_transfer","transfer_ref":transfer_ref,"amount":amount,"commission":0,"orders":[]}
@@ -1354,7 +1497,7 @@ def route(path, post, d, session, device="Browser"):
             return finance_csv(c,path.rsplit("/",1)[-1],uid)
         if path=="/api/orders" and not post:
             c.execute("BEGIN")
-            rows=[dict(r) for r in c.execute("""SELECT o.id,o.product,o.amount,o.commission,o.created_at,o.delivery_status,o.updated_at,o.quantity,o.unit_price,o.checkout_id,o.demo_recipient,o.demo_address,o.demo_area,o.demo_payment_ref,o.demo_tracking,
+            rows=[dict(r) for r in c.execute("""SELECT o.id,o.product,o.amount,o.commission,o.created_at,o.delivery_status,o.updated_at,o.quantity,o.unit_price,o.checkout_id,o.demo_recipient,o.demo_address,o.demo_area,o.demo_payment_ref,o.demo_tracking,o.promo_code,o.original_unit_price,
                 CASE WHEN o.seller=? THEN 'Sale' ELSE 'Purchase' END AS role,
                 COALESCE(pr.shop,'Seller '||o.seller) AS shop,
                 r.rating AS review_rating,r.comment AS review_comment,r.hidden AS review_hidden
@@ -1472,12 +1615,12 @@ def owner_overview():
             (SELECT COUNT(*) FROM orders WHERE seller=u.id) AS sales,
             (SELECT COUNT(*) FROM orders WHERE buyer=u.id) AS purchases
             FROM users u LEFT JOIN profiles pr ON pr.uid=u.id ORDER BY u.id DESC LIMIT 250""")]
-        applications=[dict(r) for r in c.execute("""SELECT u.id,u.email,u.suspended,u.seller_status,u.seller_reviewed,u.seller_requested_at,u.seller_decided_at,
+        applications=[dict(r) for r in c.execute("""SELECT u.id,u.email,u.suspended,u.seller_status,u.seller_reviewed,u.seller_requested_at,u.seller_decided_at,u.featured,
             COALESCE(pr.shop,'Seller '||u.id) AS shop,COALESCE(pr.bio,'') AS bio
             FROM users u LEFT JOIN profiles pr ON pr.uid=u.id WHERE u.seller_status!='none'
             ORDER BY CASE WHEN u.seller_status='pending' THEN 0 ELSE 1 END,u.id DESC LIMIT 250""")]
         counts["pending_sellers"]=c.execute("SELECT COUNT(*) FROM users WHERE seller_status='pending'").fetchone()[0]
-        listings=[dict(r) for r in c.execute("""SELECT p.id,p.name,p.price,p.stock,p.hidden,p.paused,p.revision,p.category,p.description,p.uid AS seller,u.suspended,u.seller_status,
+        listings=[dict(r) for r in c.execute("""SELECT p.id,p.name,p.price,p.stock,p.hidden,p.paused,p.revision,p.category,p.description,p.uid AS seller,u.suspended,u.seller_status,p.featured,
             COALESCE(pr.shop,'Seller '||p.uid) AS shop FROM products p JOIN users u ON u.id=p.uid
             LEFT JOIN profiles pr ON pr.uid=p.uid ORDER BY p.id DESC LIMIT 250""")]
         orders=[dict(r) for r in c.execute("""SELECT id,buyer,seller,product,amount,commission,created_at,delivery_status,updated_at,quantity,unit_price,checkout_id,demo_payment_ref,demo_tracking
@@ -1559,6 +1702,23 @@ def owner_route(path,post,d,token):
         with owner_lock: owner_sessions.pop(owner_token_key(token),None)
         return {"ok":True}
     if path=="overview" and not post: return owner_overview()
+    if path=="feature" and post:
+        kind=d.get("kind");target=d.get("id");featured=d.get("featured")
+        require(kind in ("shop","product") and type(target)==int and 0<target<=2**63-1 and type(featured)==bool,"Invalid feature request")
+        with db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            if kind=="shop":
+                row=c.execute("SELECT id,suspended,seller_status FROM users WHERE id=?",(target,)).fetchone()
+                require(row,"Shop unavailable",404)
+                if featured: require(not row["suspended"] and row["seller_status"]=="approved","Choose an approved active shop")
+                c.execute("UPDATE users SET featured=? WHERE id=?",(int(featured),target))
+            else:
+                row=c.execute("SELECT p.id,p.hidden,p.paused,p.stock,u.suspended,u.seller_status FROM products p JOIN users u ON u.id=p.uid WHERE p.id=?",(target,)).fetchone()
+                require(row,"Product unavailable",404)
+                if featured: require(not row["hidden"] and not row["paused"] and row["stock"]>0 and not row["suspended"] and row["seller_status"]=="approved","Choose an available visible product")
+                c.execute("UPDATE products SET featured=? WHERE id=?",(int(featured),target))
+            owner_audit(c,("Feature " if featured else "Unfeature ")+kind,target)
+        return {"ok":True}
     if path=="transfers" and not post:
         with db() as c:
             c.execute("BEGIN")
@@ -1806,5 +1966,5 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(500,{"error":"Server error. Try again."})
 if __name__=="__main__":
     port=int(os.environ.get("PORT","8000"))
-    print(f"VYRO LIVE 24.0 private test listening on {port}",flush=True)
+    print(f"VYRO LIVE 25.0 private test listening on {port}",flush=True)
     ThreadingHTTPServer(("0.0.0.0",port),Handler).serve_forever()

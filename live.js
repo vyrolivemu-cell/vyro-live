@@ -85,10 +85,10 @@ function renderRoom(r){
  body.append(node("div","shop",r.shop),node("div","product-name",r.title));
  if(p)body.append(node("div","price",money(p.price)));
  const b=button(r.viewers>=(r.limit||4)?"Broadcast full":"Watch live","primary",()=>task("join-live",()=>joinLive(r),"globalStatus","Broadcast opened. Check the video connection."));
- b.disabled=(host&&room===r.id)||r.viewers>=(r.limit||4);body.append(b);card.append(photo,body);return card;
+ b.disabled=(host&&room===r.id)||r.viewers>=(r.limit||4);body.append(b,button("Share live","secondary",()=>shareLink("live",r.id,r.title)));card.append(photo,body);return card;
 }
-async function listLive(){if(!me){$("liveRooms").replaceChildren(empty("Sign in to watch live sellers."));$("liveEmpty").hidden=true;return}
- const list=await liveApi("list");$("liveRooms").replaceChildren(...list.map(renderRoom));$("liveEmpty").hidden=list.length>0||room!==null;
+async function listLive(sharedId=null){if(!me){$("liveRooms").replaceChildren(empty("Sign in to watch live sellers."));$("liveEmpty").hidden=true;return}
+ const list=await liveApi("list");if(sharedId){const match=list.find(r=>r.id===sharedId);if(!match){notice("Shared broadcast has ended or is unavailable.",true)}else{list.splice(list.indexOf(match),1);list.unshift(match);notice("Shared broadcast ready. Tap Watch live to join.")}}$("liveRooms").replaceChildren(...list.map(renderRoom));$("liveEmpty").hidden=list.length>0||room!==null;
 }
 function updateLiveProduct(){
  const p=featuredSnapshot;const signature=JSON.stringify([room,host,p?.id,p?.name,p?.price,p?.stock,p?.has_photo,p?.description]);

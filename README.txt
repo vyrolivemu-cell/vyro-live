@@ -1,3 +1,77 @@
+VYRO LIVE 25.0 — Marketplace growth
+22 December 2026 | PRIVATE TEST ONLY | Mauritius, MUR
+
+DEPLOY V25
+1. End any demo broadcast. Back up the existing demo database securely.
+   Keep your existing GitHub repository, Render service, persistent /data,
+   VYRO_DB and existing environment variables untouched. Never upload
+   passwords, secrets or databases to GitHub.
+2. Extract the ZIP into a NEW folder named VYRO25. Upload all 16 root files
+   to your existing repository (replace the corresponding files):
+   https://github.com/vyrolivemu-cell/vyro-live/upload/main
+   Commit to main: VYRO LIVE 25.0 upgrade.
+3. Wait for the existing Render service to deploy automatically.
+   Refresh https://vyro-live-2lvj.onrender.com/?v=25 on laptop and phone.
+   Confirm 25.0. Open /owner and compare Database ID, balances and orders.
+   If data or ID has unexpectedly changed, stop and investigate storage.
+   No new environment values or new web service are required.
+
+VERSION 25 — TEST SEQUENCE
+A. Sign in as a fictional approved seller. In Studio, Shop audience shows
+   current followers, product likes on visible products, upcoming shows,
+   active codes and discounted demo order lines. Current counts, not
+   unique visitors or historical engagement metrics.
+B. Manage shows & codes: schedule a title and Mauritius date/time at
+   least one minute in the future (up to 90 days). Optional own listing.
+   Browse Upcoming live shows as a buyer; share the private event link.
+   Sellers must start the actual demo broadcast manually. No scheduled
+   camera start, SMS, email or push notifications. Shows are visible until
+   two hours after the scheduled start unless cancelled; past shows in
+   Studio are history. Seller can cancel an announcement.
+C. Like and follow another seller's listing/shop. Open Saved & followed
+   from Explore. Unliking/unfollowing removes it. Restricted listings
+   or shops are not shown; latest 100 of each collection displayed.
+D. Owner dashboard > Seller approvals: Feature shop / Unfeature shop.
+   Listings: Feature / Unfeature. Explore shows up to 12 featured products
+   and 12 shops. Only approved active shops and visible in-stock products.
+   Hidden, paused or suspended listings do not become visible by featuring.
+   These are owner-curated, not paid placements.
+E. Studio > Manage shows & codes: create a globally unique 3–24 character
+   code (letters, numbers and hyphens), 1–50% off, future expiry in MU time.
+   Buyer puts eligible product(s) in cart, enters code and taps Apply.
+   One code per cart, applicable only to issuing seller's items.
+   Cart changes require reapplying. Discounted unit price rounded half-up
+   to whole cents, minimum 1 cent. The server revalidates the quote.
+   No change to price on a listing. Seller funds discount; 5% VYRO
+   commission is rounded on the discounted line total.
+   Example original Rs 1,000, 10% code: buyer demo total Rs 900,
+   VYRO Rs 45, seller Rs 855 before any expenses. Taxes, delivery and
+   real bank charges remain excluded. Simulation only; no real charges.
+F. Try both successful instant demo payment and Rehearse bank transfer
+   with a code. A transfer locks the quoted discount for its 24h
+   lifetime; disabling or expiring a code stops new checkouts, not
+   existing quotes. Exact fictional credits still require current stock,
+   unchanged original price, name, seller and listing availability.
+   No stock reservation. Incorrect/duplicate credits cannot create orders.
+   The buyer's demo invoice/receipt lists the applied code and discount.
+   Finance reports and refund calculations use the actual simulated
+   discounted amount. Old orders are unchanged.
+G. Share product, shop, event, or live broadcast links. Private preview
+   credentials are still required. Live links only work while the
+   broadcast exists; sign in and tap Watch live. No automatic joining.
+   Older visible product links can be opened directly by ID.
+
+Local tests verified V24 migration and identity, historical transactions,
+buyer collections and visibility, feature permissions, event cancellation,
+coupon scopes, cent rounding, corrected quote enforcement, duplicate
+instant and transfer requests, matched discounted credits, refund,
+invoice/receipt, finance totals, and prior finance/report flows.
+No real payments, documents, tax invoices, seller verification, or
+delivery integration. Review and approval before commercial use remain
+outstanding. Test the actual deployed phone and laptop experience.
+
+HISTORICAL V24 AND EARLIER INSTRUCTIONS (reference only; deploy V25 above)
+---------------------------------------------------------------------
 VYRO LIVE 24.0 — Business & financial reporting
 21 December 2026 | PRIVATE TEST ONLY | Mauritius, MUR
 

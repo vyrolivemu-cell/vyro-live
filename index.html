@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#11111b"><meta name="robots" content="noindex,nofollow"><title>VYRO LIVE | Live shopping</title>
-<link rel="stylesheet" href="/styles.css?v=24"><link rel="icon" href="/icon-192.png"><link rel="apple-touch-icon" href="/icon-192.png"><link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
-<script defer src="/finance.js?v=24"></script><script defer src="/app.js?v=24"></script><script defer src="/live.js"></script>
+<link rel="stylesheet" href="/styles.css?v=25"><link rel="icon" href="/icon-192.png"><link rel="apple-touch-icon" href="/icon-192.png"><link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
+<script defer src="/finance.js?v=25"></script><script defer src="/app.js?v=25"></script><script defer src="/live.js?v=25"></script>
 </head>
 <body>
 <div class="shell">
@@ -14,15 +14,17 @@
 <button data-nav="studio"><span class="navicon">＋</span> Studio</button>
 <button data-nav="orders"><span class="navicon">▤</span> Orders</button>
 <button data-nav="account"><span class="navicon">●</span> Account</button>
-</nav><div class="side-footer"><span class="dot"></span> Private preview 24.0<br> Mauritius · MUR</div></aside>
+</nav><div class="side-footer"><span class="dot"></span> Private preview 25.0<br> Mauritius · MUR</div></aside>
 <div class="main">
 <header class="topbar"><a class="logo mobile-logo" href="#" data-nav="discover">VYRO<span>LIVE</span></a><p class="desktop-title" id="desktopTitle">Explore</p><div class="header-actions"><button class="cart-link updates-link" data-nav="notifications" id="updatesLink" aria-label="Updates" hidden>Updates <span id="updatesCount">0</span></button><button class="cart-link" data-nav="cart" aria-label="Shopping cart">Cart <span id="cartCount">0</span></button><button class="accountLink" data-nav="account"><span class="avatar" id="avatar">V</span><span id="accountLabel">Sign in</span></button></div></header>
 <main>
-<div class="preview-line"><span class="dot"></span> Private test · No real payments <span class="version">24.0</span></div>
+<div class="preview-line"><span class="dot"></span> Private test · No real payments <span class="version">25.0</span></div>
 <div id="globalStatus" class="notice" hidden role="status" aria-live="polite"></div>
 <section class="view" id="discover">
 <div class="headline"><div><p class="eyebrow">SHOP DIFFERENTLY</p><h1>Discover something good.</h1></div><button class="quiet" id="refresh">Refresh</button></div>
 <div class="feature"><div><div class="live-label"><span class="dot"></span> LIVE SHOPPING</div><h2>See it live.<br>Make it yours.</h2><p>Meet sellers, discover products and shop in real time.</p><button class="primary" data-nav="live">Explore live sellers <span>↗</span></button></div><div class="feature-art" aria-hidden="true"><div class="orb"></div><div class="playmark">▶</div><div class="rings"></div></div></div>
+<div class="growth-actions"><button class="secondary" data-nav="events">Upcoming live shows</button><button class="secondary" data-nav="saved">♡ Saved &amp; followed</button></div>
+<div id="featuredArea" hidden><div class="section-head"><h2>Featured products</h2></div><div id="featuredProducts" class="product-grid"></div><div id="featuredShopArea" hidden><div class="section-head"><h2>Featured shops</h2></div><div id="featuredShops" class="shop-grid"></div></div></div>
 <div class="section-head"><h2>Browse categories</h2><button class="quiet" data-nav="shops">Browse shops</button></div>
 <div id="categoryChips" class="category-chips" aria-label="Product categories"></div>
 <div class="section-head"><h2>Marketplace</h2><span id="productCount" class="muted"></span></div>
@@ -31,6 +33,13 @@
 <div id="products" class="product-grid" aria-live="polite"></div>
 
 </section>
+<section class="view" id="events" hidden>
+<div class="headline"><div><h1>Upcoming live shows</h1><p class="muted">Mauritius time · Sellers start broadcasts manually.</p></div><button class="quiet" id="refreshEvents">Refresh</button></div>
+<div id="eventList" class="growth-list"></div><button class="secondary" data-nav="live">Live now</button></section>
+<section class="view" id="saved" hidden>
+<div class="headline"><div><h1>Saved &amp; followed</h1><p class="muted">Your favourite products and followed shops.</p></div><button class="quiet" id="refreshSaved">Refresh</button></div>
+<div id="savedGate" class="empty">Sign in to access your collection. <button class="primary" data-nav="account">Sign in</button></div>
+<div id="savedContent" hidden><div class="section-head"><h2>Favourite products</h2></div><div id="savedProducts" class="product-grid"></div><div class="section-head"><h2>Followed shops</h2></div><div id="savedShops" class="shop-grid"></div></div></section>
 <section class="view" id="shops" hidden>
 <div class="headline"><div><h1>Discover shops</h1><p class="muted">Approved private-preview sellers</p></div><button class="quiet" data-nav="discover">Explore products</button></div>
 <label class="search"><span>⌕</span><input id="shopSearch" placeholder="Search shop name" aria-label="Search shops"></label>
@@ -46,7 +55,7 @@
 <section class="view" id="live" hidden>
 <div class="headline"><div><p class="eyebrow">WATCH & SHOP</p><h1>Live now</h1></div><button class="quiet" id="refreshLive">Refresh</button></div>
 <p class="muted">Choose a broadcast to watch and shop. Sign in to join.</p>
-<div id="liveRooms" class="room-grid"></div>
+<button class="secondary" data-nav="events">Upcoming live shows</button><div id="liveRooms" class="room-grid"></div>
 <div id="livePanel" class="live-layout" hidden>
 <div class="live-video-column"><div class="video-area"><div class="video-title"><span class="live-label"><span class="dot"></span> LIVE</span><span id="viewerCount">0 viewers</span><button class="text-button" id="endLive">Leave</button></div><video id="videoLive" autoplay playsinline controls muted></video><div id="videoHint" class="video-hint">Connecting…</div><button id="playVideo" class="primary playback" hidden>Play video</button></div>
 <div class="live-controls" id="hostMediaControls" hidden><button type="button" class="secondary" id="toggleMic" aria-pressed="false">Mute microphone</button><button type="button" class="secondary" id="toggleCamera" aria-pressed="false">Turn camera off</button><p id="mediaState" class="muted" role="status"></p></div>
@@ -67,6 +76,7 @@
 <div id="studioContent" hidden>
 <div class="panel seller-access"><div><strong>Selling access approved</strong><p class="muted" id="sellerAccessNote"></p></div><button class="secondary" id="openMyShop">View my shop</button></div><div class="panel"><h2>Seller launch rehearsal</h2><p class="muted">Practise the future onboarding checklist with fictional information. This does not verify your identity or change your selling access.</p><button class="secondary" data-nav="rehearsal" type="button">Open seller checklist</button></div>
 <div class="summary"><div><span>My products</span><strong id="ownCount">0</strong></div><div><span>Demo sales</span><strong id="saleTotal">Rs 0</strong></div><div><span>Monthly fee</span><strong>Rs 0</strong></div></div>
+<section class="panel"><div class="section-head"><h2>Shop audience</h2><button class="quiet" data-nav="growth">Manage shows &amp; codes</button></div><div id="audienceStats" class="growth-stats"></div><p class="muted">Current demo followers, likes on visible listings and promotional activity.</p></section>
 <section class="panel seller-overview" id="sellerOverview">
 <div class="section-head overview-head"><div><h2>Sales overview</h2><p class="muted">Demo sales · before costs</p></div><button type="button" class="quiet" id="refreshSeller">Refresh</button></div>
 <label class="period-select">Sales period<select id="salesPeriod"><option value="all">All time</option><option value="week">Last 7 days</option><option value="month">Last 30 days</option></select></label>
@@ -84,12 +94,23 @@
 <dialog id="stockDialog" class="panel edit-dialog"><form id="stockForm"><h2>Update available stock</h2><p id="stockProduct" class="muted"></p><label>Available quantity<input id="stockQuantity" type="number" min="0" max="100000" step="1" required></label><p class="muted">Set the actual remaining units. If an order changes stock first, refresh and try again.</p><p id="stockStatus" class="muted" role="status" hidden></p><div class="form-row"><button type="button" class="secondary" id="cancelStock">Cancel</button><button class="primary" type="submit">Save stock</button></div></form></dialog>
 <dialog id="editDialog" class="panel edit-dialog"><form id="editForm"><h2>Edit listing</h2><label>Product name<input id="editName" maxlength="120" required></label><label>Category<select id="editCategory" required></select></label><label>Description<textarea id="editDescription" rows="3" maxlength="1000"></textarea></label><label>Replace photo (optional)<input type="file" id="editPhoto" accept="image/*"></label><img id="editPhotoPreview" class="photo-preview" alt="New product photo" hidden><label class="check-label"><input type="checkbox" id="removePhoto"> Remove existing photo</label><div class="form-row"><label>Price (MUR)<input id="editPrice" type="number" min="0.01" max="1000000" step="0.01" required></label><label>Available stock<input id="editStock" type="number" min="0" max="100000" step="1" required></label></div><p class="muted">Changes apply to future purchases only.</p><p id="editStatus" role="status" class="muted"></p><div class="form-row"><button type="button" id="cancelEdit" class="secondary">Cancel</button><button type="submit" class="primary">Save changes</button></div></form></dialog>
 </div></section>
+<section class="view" id="growth" hidden>
+<div class="headline"><div><h1>Grow your shop</h1><p class="muted">Private demo announcements and seller-funded discounts.</p></div><button class="quiet" data-nav="studio">Studio</button></div>
+<div id="growthGate" class="empty">Approved sellers only.</div>
+<div id="growthContent" hidden><div class="studio-grid"><div class="panel">
+<h2>Schedule a live show</h2><p class="muted">Announce your show in advance. Start your camera manually in Studio when ready.</p>
+<form id="eventForm"><label>Show title<input id="eventTitle" maxlength="100" minlength="3" required></label><label>Start date &amp; time (Mauritius)<input id="eventStart" type="datetime-local" required></label><label>Product (optional)<select id="eventProduct"><option value="">No product selected</option></select></label><button class="primary" type="submit">Schedule demo show</button></form><p id="eventStatus" role="status" class="muted"></p></div>
+<div class="panel"><h2>Create a discount code</h2><p class="muted">One code per cart, applies only to your eligible products. Commission is 5% of discounted sales. Existing demo transfer quotes retain their discount until they expire.</p>
+<form id="promoForm"><label>Unique coupon code<input id="sellerPromoCode" maxlength="24" minlength="3" placeholder="VYRO10" required></label><label>Discount (%)<input id="sellerPromoPercent" type="number" min="1" max="50" step="1" required value="10"></label><label>Expires (Mauritius)<input id="sellerPromoExpiry" type="datetime-local" required></label><button class="primary" type="submit">Create demo code</button></form><p id="sellerPromoStatus" role="status" class="muted"></p></div></div>
+<div class="section-head"><h2>My scheduled shows</h2><button class="quiet" id="refreshGrowth">Refresh</button></div><div id="myEvents" class="growth-list"></div>
+<div class="section-head"><h2>My discount codes</h2></div><div id="myPromos" class="growth-list"></div></div></section>
 <section class="view" id="cart" hidden>
 <div class="headline"><div><h1>Shopping cart</h1></div><button class="quiet" data-nav="discover">Continue shopping</button></div>
 <p class="notice">Private demo checkout. No real payments or deliveries. Use fictional delivery details only.</p>
 <div id="cartGate" class="empty">Sign in to shop. <button class="primary" data-nav="account">Sign in</button></div>
 <div class="cart-layout" id="cartContent" hidden><div class="panel" id="cartItems"></div>
 <form class="panel" id="checkoutForm" autocomplete="off"><h2>Demo checkout</h2><div class="cart-total"><span>Product total</span><strong id="cartTotal">Rs 0.00</strong></div><p class="muted">No delivery charge is calculated in this demo. No money is collected.</p>
+<div id="cartPromo" class="payment-choice"><label>Demo discount code (optional)<input id="cartPromoCode" maxlength="24" placeholder="Enter a seller code"></label><div class="growth-actions"><button type="button" class="secondary" id="applyPromo">Apply code</button><button type="button" class="quiet" id="removePromo">Remove</button></div><p id="cartPromoStatus" class="muted" role="status"></p><div id="promoTotals" hidden><div class="cart-total"><span>Discount</span><strong id="promoDiscount"></strong></div><div class="cart-total"><span>Discounted demo total</span><strong id="promoTotal"></strong></div></div></div>
 <div id="deliveryFields"><label>Fictional recipient<input id="recipient" maxlength="80" required value="Demo Customer"></label><label>Fictional address<input id="address" maxlength="180" required value="123 Example Street"></label><label>Fictional town / area<input id="area" maxlength="80" required value="Demo Town, Mauritius"></label><label class="check-label"><input id="demoConfirm" type="checkbox" required> I confirm these are fictional details and this is a simulated order.</label></div>
 <div id="paymentChoice" class="payment-choice"><h3>Test payment</h3><p class="muted">No gateway is connected. Rehearse a bank transfer using a fictional reference, or choose a simulated instant result. Never enter card or bank details.</p><label>Payment outcome<select id="paymentScenario"><option value="success">Simulate successful payment</option><option value="transfer">Rehearse bank transfer</option><option value="declined">Simulate declined payment</option><option value="cancelled">Simulate cancellation</option></select></label></div>
 <button class="primary full" id="checkoutButton" type="submit">Simulate payment</button><button type="button" class="text-button" data-nav="payments">View demo payment history</button><button type="button" class="text-button" data-nav="transfers">My demo transfers</button><p id="checkoutStatus" class="muted" role="status"></p>

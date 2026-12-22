@@ -85,6 +85,8 @@ const VyroFinance=(()=>{
    if(first.demo_recipient)body.push(make("p","Fictional recipient: "+first.demo_recipient+" · "+[first.demo_address,first.demo_area].filter(Boolean).join(" · ")));
    body.push(make("p","Seller names reflect current shop profiles. Historical records may lack fictional delivery information. No actual payment was collected or delivery arranged by this demo."));
    body.push(tbl(["Order / shop","Product","Qty","Unit price","Gross","Refund"],lines.map(o=>["#"+o.id+" · "+o.shop+" #"+o.seller,o.product,o.quantity,money(o.unit_price),money(o.amount),money(o.refund)])));
+   const discounted=lines.filter(o=>o.promo_code);
+   if(discounted.length){body.push(tbl(["Discount code","Product","Before discount / unit","Discount"],discounted.map(o=>[o.promo_code,o.product,money(o.original_unit_price),money((o.original_unit_price-o.unit_price)*o.quantity)])))}
    body.push(tbl(["Summary","MUR"],[["Original simulated amount",money(p.amount)],["Demo refunds",money(doc.refunds)],["Net simulated amount",money(doc.net)]]));
    if(doc.refunds)body.push(make("p","Refund references: "+lines.filter(o=>o.refund_ref).map(o=>o.refund_ref).join(", ")));
    body.push(make("p","Simulation only. Not a request for real payment, proof of payment, or tax invoice. Tax and delivery fees not calculated."));
