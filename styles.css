@@ -102,3 +102,9 @@
 #featuredArea{margin-top:1rem}
 #cartPromo{margin:1rem 0}
 #promoTotals{margin:.75rem 0}
+/* V26 fulfilment */
+#deliveryBreakdown{border:1px solid var(--line);border-radius:14px;padding:12px;margin:12px 0;background:rgba(138,91,246,.055)}
+#deliveryBreakdown .cart-total{gap:.75rem;align-items:center}
+#deliveryShopBreakdown{font-size:13px;margin:6px 0}
+#deliveryGrandTotal{overflow-wrap:anywhere;font-size:1.25rem}
+#deliveryAddressFields label{display:block}

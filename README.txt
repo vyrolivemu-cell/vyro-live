@@ -1,3 +1,68 @@
+VYRO LIVE 26.0 — Demo delivery management
+22 December 2026 | PRIVATE TEST ONLY | Mauritius, MUR
+
+DEPLOY V26
+1. Stop any demo broadcast. Securely back up the existing demo database.
+   Keep the existing Render service, persistent /data, VYRO_DB and environment
+   variables. Do not upload any passwords, secrets or database to GitHub.
+2. Extract this package into a NEW folder named VYRO26. Upload all 16 files
+   (not the folder) to the existing repository, replacing matching files:
+   https://github.com/vyrolivemu-cell/vyro-live/upload/main
+   Commit to main: VYRO LIVE 26.0 upgrade.
+3. Wait for Render to finish deploying, then refresh:
+   https://vyro-live-2lvj.onrender.com/?v=26
+   Confirm 26.0 on laptop and phone. Compare the owner Database ID, existing
+   orders and balances against the V25 baseline. Stop if any are missing.
+   No new service or environment variable is required.
+
+V26 FEATURES & TEST SEQUENCE
+A. Buyer: put a Rs 1,500 product in the cart, select Home delivery (demo),
+   choose Port Louis. Assuming the default rate and no promo, the charge
+   is Rs 100, total Rs 1,600, VYRO commission Rs 75, seller share Rs 1,525.
+   All values are fictional; use fictional recipient/address and simulated
+   payment. Seller receives delivery fees in the simulated share, not VYRO.
+   A 10% eligible code lowers the product subtotal to Rs 1,350 and VYRO
+   commission to Rs 67.50; delivery stays Rs 100. Fees apply per seller, not
+   per item, and are allocated among that seller's lines in cents in
+   proportion to discounted merchandise. Full-line demo refunds include
+   that line's allocated fee; only its product commission is reversed.
+B. Seller: Orders > Outstanding sales. Advance to Confirmed, Packed,
+   Dispatched, Delivered. A fictional tracking reference is created on
+   dispatch. Buyer sees it in Orders. Seller can print a demo delivery
+   note. It is not a shipping label or proof of delivery.
+C. Buyer: another checkout with Collect from seller (demo) has no fee.
+   Only a fictional recipient is needed. Seller confirms, packs, marks
+   ready for collection, then collected. Collection reference is generated
+   at readiness. Collection notes are printable. No real pickup arranged.
+D. Owner dashboard > Deliveries. Filter by method and status, search by
+   order or reference. The owner may change a district rate for future
+   demo checkouts (Rs 0 to Rs 1,000 per seller). Rate changes are logged.
+   Initial illustrative rates are Port Louis / Plaines Wilhems Rs 100;
+   Pamplemousses / Moka Rs 125; Riviere du Rempart / Flacq / Black River
+   Rs 150; Grand Port / Savanne Rs 175. They are arbitrary test data,
+   NOT researched tariffs or actual courier quotes. No Rodrigues or
+   international shipping in this initial simulation.
+E. Pending fictional bank-transfer requests retain the original delivery
+   and discount quote until their 24-hour expiry. New checkout rejects
+   stale fee quotes. No stock is reserved by a pending transfer.
+F. Check finance reports, exports, invoice and receipt delivery breakdown.
+   Gross/net totals include the delivery charge, and 5% commission only
+   applies to discounted merchandise. Existing legacy lines retain their
+   old monetary values and status. Collection and home delivery share
+   an internal status sequence but show distinct labels to the users.
+   Earlier API clients without delivery fields retain legacy fee-free
+   checkout behavior for demo compatibility; the V26 UI requires choice.
+G. Restart the existing test service only after a secure backup, then
+   verify Database ID, orders, rates and tracking references persist.
+
+PRIVATE TEST ONLY: No real money, delivery address, courier integration,
+actual collection, tax invoice or commercial launch. V26 is additive and
+locally regression-tested against V25 and V24 with synthetic records.
+Browser UI logic and printable content were tested with mock DOM; real
+phone/laptop deployment and printing need your verification.
+
+HISTORICAL VERSION 25 NOTES (not current deployment instructions)
+--------------------------------------------------------------
 VYRO LIVE 25.0 — Marketplace growth
 22 December 2026 | PRIVATE TEST ONLY | Mauritius, MUR
 

@@ -1,4 +1,4 @@
-"""VYRO LIVE 25.0 — password-protected single-instance test service."""
+"""VYRO LIVE 26.0 — password-protected single-instance test service."""
 import csv, io, base64, hashlib, hmac, json, os, secrets, sqlite3, threading, time
 from contextlib import contextmanager
 from pathlib import Path
@@ -90,6 +90,9 @@ with db() as c:
         ("orders","demo_address","TEXT"),
         ("orders","demo_area","TEXT"),
         ("orders","promo_code","TEXT"),
+        ("orders","delivery_method","TEXT NOT NULL DEFAULT 'legacy'"),
+        ("orders","delivery_region","TEXT"),
+        ("orders","delivery_fee","INTEGER NOT NULL DEFAULT 0"),
         ("orders","original_unit_price","INTEGER"),
         ("users","featured","INTEGER NOT NULL DEFAULT 0"),
         ("products","featured","INTEGER NOT NULL DEFAULT 0"),
@@ -253,6 +256,15 @@ with db() as c:
     CREATE INDEX IF NOT EXISTS follows_seller ON follows(seller);
     CREATE INDEX IF NOT EXISTS likes_product ON likes(pid);
     """)
+
+    # V26: illustrative owner-editable delivery rates; never actual carrier rates.
+    c.execute("""CREATE TABLE IF NOT EXISTS demo_delivery_rates(
+      region TEXT PRIMARY KEY, fee INTEGER NOT NULL CHECK(fee>=0 AND fee<=100000),
+      revision INTEGER NOT NULL DEFAULT 0)""")
+    c.executemany("INSERT OR IGNORE INTO demo_delivery_rates(region,fee) VALUES(?,?)",[
+      ("Port Louis",10000),("Pamplemousses",12500),("Rivière du Rempart",15000),
+      ("Flacq",15000),("Grand Port",17500),("Savanne",17500),
+      ("Black River",15000),("Plaines Wilhems",10000),("Moka",12500)])
 
 class Problem(Exception):
     def __init__(self, message, status=400):
@@ -708,6 +720,8 @@ def seller_dashboard(c, uid, now):
         if days is not None: clause+=" AND created_at>=?"; args.append(now-days*86400)
         sums=dict(c.execute("SELECT COUNT(*) AS orders, COALESCE(SUM(amount),0) AS gross, COALESCE(SUM(commission),0) AS commission, COALESCE(SUM(quantity),0) AS units FROM orders WHERE "+clause,args).fetchone())
         sums["share"]=sums["gross"]-sums["commission"]
+        sums["delivery_fee"]=c.execute("SELECT COALESCE(SUM(delivery_fee),0) FROM orders WHERE "+clause,args).fetchone()[0]
+        sums["delivery_refunds"]=c.execute("SELECT COALESCE(SUM(o.delivery_fee),0) FROM orders o WHERE o.id IN (SELECT order_id FROM demo_refunds) AND "+clause,args).fetchone()[0]
         # Period reports attribute refunds to the original sale date.
         adjustments=dict(c.execute("SELECT COALESCE(SUM(r.amount),0) AS refunds,COALESCE(SUM(r.commission),0) AS reversed_commission FROM demo_refunds r WHERE r.order_id IN (SELECT id FROM orders WHERE "+clause+")",args).fetchone())
         sums.update(adjustments)
@@ -738,21 +752,78 @@ def seller_reviews(c, seller):
         WHERE r.seller=? AND r.hidden=0 ORDER BY r.updated_at DESC,r.order_id DESC LIMIT 30""",(seller,))]
     return {**summary,"reviews":rows}
 
+def delivery_rates(c):
+    return [dict(r) for r in c.execute("SELECT region,fee,revision FROM demo_delivery_rates ORDER BY region")]
+
+def delivery_selection(d):
+    # Missing method preserves legacy V25 pending requests and idempotency.
+    method=d.get("delivery_method","legacy")
+    require(method in ("legacy","home","collection"),"Choose home delivery or collection.")
+    if method=="legacy":
+        require(not any(k in d for k in ("delivery_method","delivery_region","delivery_total","checkout_total")),"Choose home delivery or collection.")
+        return method,None,None,None
+    region=d.get("delivery_region")
+    require((method=="home" and isinstance(region,str) and 1<=len(region)<=60) or (method=="collection" and region in (None,"")),"Choose a district for home delivery only.")
+    fee,total=d.get("delivery_total"),d.get("checkout_total")
+    require(type(fee)==int and 0<=fee<=2500000 and type(total)==int and total>0,"Review your delivery charge and checkout total.")
+    return method,region if method=="home" else None,fee,total
+
+def attach_delivery(c,verified,method,region):
+    # Each seller receives a single district fee, allocated proportionally across
+    # that seller's discounted item lines. Integer cents, deterministic remainder.
+    if method=="legacy":return verified
+    values=[(dict(p),qty) for p,qty in verified]
+    fee=0
+    if method=="home":
+        rate=c.execute("SELECT fee FROM demo_delivery_rates WHERE region=?",(region,)).fetchone()
+        require(rate,"Choose an available Mauritius delivery district.")
+        fee=rate["fee"]
+    groups={}
+    for p,qty in values:
+        groups.setdefault(p["uid"],[]).append((p,qty))
+        p.update(delivery_method=method,delivery_region=region,delivery_fee=0)
+    for rows in groups.values():
+        subtotal=sum(p["price"]*qty for p,qty in rows)
+        allocated=0
+        for p,qty in rows:
+            p["delivery_fee"]=fee*p["price"]*qty//subtotal
+            allocated+=p["delivery_fee"]
+        # Largest fractional remainders win ties by listing id.
+        order=sorted(rows,key=lambda line:(-(fee*line[0]["price"]*line[1]%subtotal),line[0]["id"]))
+        for p,_ in order[:fee-allocated]:p["delivery_fee"]+=1
+    return values
+
+def line_delivery(p):
+    return p.get("delivery_fee",0) if isinstance(p,dict) else 0
+
+def delivery_monitor(c):
+    groups=[dict(r) for r in c.execute("""SELECT delivery_method,delivery_status,COUNT(*) AS count,
+        COALESCE(SUM(delivery_fee),0) AS fees FROM orders GROUP BY delivery_method,delivery_status""")]
+    rows=[dict(r) for r in c.execute("""SELECT o.id,o.seller,COALESCE(pr.shop,'Seller '||o.seller) AS shop,
+        o.product,o.quantity,o.delivery_method,o.delivery_region,o.delivery_fee,o.delivery_status,o.demo_tracking,o.created_at,o.updated_at,
+        EXISTS(SELECT 1 FROM order_cases a WHERE a.order_id=o.id AND a.state='open') AS on_hold
+        FROM orders o LEFT JOIN profiles pr ON pr.uid=o.seller
+        ORDER BY CASE WHEN o.delivery_status IN ('placed','confirmed','packed','dispatched') THEN 0 ELSE 1 END,o.id DESC LIMIT 250""")]
+    return {"demo_only":True,"rates":delivery_rates(c),"groups":groups,"orders":rows}
+
 def demo_ref(prefix):
     return prefix+secrets.token_hex(12)
 
 def record_demo_sale(c, uid, key, verified, recipient, address, area, now, ref):
     # Runs only in a caller-owned BEGIN IMMEDIATE transaction after all listing validation.
-    amount=sum(p["price"]*qty for p,qty in verified)
+    amount=sum(p["price"]*qty+line_delivery(p) for p,qty in verified)
     checkout_id=secrets.token_hex(8)
     fee=sum((p["price"]*qty*5+50)//100 for p,qty in verified)
     c.execute("INSERT INTO demo_payments(ref,buyer,request_key,checkout_id,amount,commission,status,origin,created_at) VALUES(?,?,?,?,?,?,'simulated_success','checkout_demo',?)",(ref,uid,key,checkout_id,amount,fee,now))
     result={"ok":True,"checkout":checkout_id,"payment_ref":ref,"payment_status":"simulated_success","orders":[],"amount":0,"commission":0}
     for p,qty in verified:
-        amount=p["price"]*qty; commission=(amount*5+50)//100
+        merchandise=p["price"]*qty; amount=merchandise+line_delivery(p); commission=(merchandise*5+50)//100
         c.execute("UPDATE products SET stock=stock-?,revision=revision+1 WHERE id=?",(qty,p["id"]))
         oid=c.execute("""INSERT INTO orders(buyer,seller,product,amount,commission,created_at,quantity,unit_price,checkout_id,demo_recipient,demo_address,demo_area,demo_payment_ref)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",(uid,p["uid"],p["name"],amount,commission,now,qty,p["price"],checkout_id,recipient,address,area,ref)).lastrowid
+        if isinstance(p,dict) and p.get("delivery_method"):
+            c.execute("UPDATE orders SET delivery_method=?,delivery_region=?,delivery_fee=? WHERE id=?",
+                      (p["delivery_method"],p["delivery_region"],p["delivery_fee"],oid))
         if isinstance(p,dict) and p.get("promo_code"):
             c.execute("UPDATE orders SET promo_code=?,original_unit_price=? WHERE id=?",(p["promo_code"],p["original_unit_price"],oid))
         c.execute("INSERT INTO order_events(order_id,status,created_at) VALUES(?,?,?)",(oid,"placed",now))
@@ -840,6 +911,8 @@ def import_demo_statement(c,rows,now):
                         # Listing price, ownership, availability and stock still must match.
                         if item.get("promo_code"):
                             p=dict(p);p.update(price=item["price"],original_unit_price=item["original_unit_price"],promo_code=item["promo_code"])
+                        if item.get("delivery_method"):
+                            p=dict(p);p.update(delivery_method=item["delivery_method"],delivery_region=item.get("delivery_region"),delivery_fee=item["delivery_fee"])
                         verified.append((p,item["quantity"]))
                 if outcome=="matched":
                     payment_ref=demo_ref("D-")
@@ -914,13 +987,17 @@ def finance_report(c,month,uid=None,export=False,kind="month"):
     rows=[dict(r) for r in c.execute("""SELECT o.id,o.created_at,o.seller,COALESCE(pr.shop,'Seller '||o.seller) AS shop,o.product,o.quantity,o.amount AS gross,o.commission,
         COALESCE(r.amount,0) AS refunds,COALESCE(r.commission,0) AS reversed,
         o.amount-COALESCE(r.amount,0) AS net_sales,o.commission-COALESCE(r.commission,0) AS net_commission,
-        o.amount-o.commission-COALESCE(r.amount,0)+COALESCE(r.commission,0) AS net_share,o.delivery_status,o.demo_payment_ref
+        o.amount-o.commission-COALESCE(r.amount,0)+COALESCE(r.commission,0) AS net_share,o.delivery_status,o.demo_payment_ref,o.delivery_method,o.delivery_region,o.delivery_fee,o.amount-o.delivery_fee AS merchandise,CASE WHEN r.order_id IS NOT NULL THEN o.delivery_fee ELSE 0 END AS delivery_refund
         """+joins+where+" ORDER BY o.id DESC LIMIT ?",args+(limit,))]
+    delivery=dict(c.execute("""SELECT COALESCE(SUM(o.delivery_fee),0) AS gross,
+        COALESCE(SUM(CASE WHEN r.order_id IS NOT NULL THEN o.delivery_fee ELSE 0 END),0) AS refunds
+        """+joins+where,args).fetchone())
+    delivery["net"]=delivery["gross"]-delivery["refunds"]
     scope="All sellers"
     if uid is not None:
         scope_row=c.execute("SELECT COALESCE(pr.shop,'Seller '||u.id) AS shop FROM users u LEFT JOIN profiles pr ON pr.uid=u.id WHERE u.id=?",(uid,)).fetchone()
         scope=(scope_row["shop"] if scope_row else "Seller")+" #"+str(uid)
-    return {"month":month,"period":kind,"start":first,"end":last,"scope":scope,"seller_id":uid,"demo_only":True,"totals":totals,"sellers":sellers,"orders":rows,"limit":limit,"rows_truncated":totals["count"]>limit}
+    return {"month":month,"period":kind,"start":first,"end":last,"scope":scope,"seller_id":uid,"demo_only":True,"totals":totals,"delivery":delivery,"sellers":sellers,"orders":rows,"limit":limit,"rows_truncated":totals["count"]>limit}
 
 def finance_csv(c,month,uid=None,kind="month"):
     report=finance_report(c,month,uid,True,kind)
@@ -929,10 +1006,12 @@ def finance_csv(c,month,uid=None,kind="month"):
     w.writerow(["Scope","Individual seller sales" if uid is not None else "All sellers","Order lines",report["totals"]["count"],"Exported lines",len(report["orders"]),"Seller scope",csv_cell(report["scope"])])
     w.writerow(["Gross MUR","Refunds MUR","Original commission MUR","Reversed commission MUR","Net sales MUR","Net VYRO commission MUR","Net seller earnings MUR"])
     t=report["totals"];w.writerow([f"{t[k]/100:.2f}" for k in ("gross","refunds","commission","reversed","net_sales","net_commission","net_share")])
-    w.writerow([]);w.writerow(["Demo order ID","Sale time MU","Seller ID","Shop","Product","Quantity","Gross MUR","Refunds MUR","Net sales MUR","Original commission MUR","Reversed commission MUR","Net commission MUR","Net seller earnings MUR","Delivery","Demo payment reference"])
+    w.writerow(["Included delivery fees MUR","Refunded delivery fees MUR","Net delivery fees MUR","Commission excludes delivery"])
+    w.writerow([f"{report['delivery'][k]/100:.2f}" for k in ("gross","refunds","net")])
+    w.writerow([]);w.writerow(["Demo order ID","Sale time MU","Seller ID","Shop","Product","Quantity","Gross MUR","Refunds MUR","Net sales MUR","Original commission MUR","Reversed commission MUR","Net commission MUR","Net seller earnings MUR","Delivery","Demo payment reference","Merchandise MUR","Delivery fee MUR","Refunded delivery fee MUR","Fulfilment method","District"])
     for r in report["orders"]:
         w.writerow([r["id"],datetime.fromtimestamp(r["created_at"],MU_TZ).isoformat(),r["seller"],csv_cell(r["shop"]),csv_cell(r["product"]),r["quantity"],
-                    *[f"{r[k]/100:.2f}" for k in ("gross","refunds","net_sales","commission","reversed","net_commission","net_share")],r["delivery_status"],csv_cell(r["demo_payment_ref"] or "")])
+                    *[f"{r[k]/100:.2f}" for k in ("gross","refunds","net_sales","commission","reversed","net_commission","net_share")],r["delivery_status"],csv_cell(r["demo_payment_ref"] or ""),f"{r['merchandise']/100:.2f}",f"{r['delivery_fee']/100:.2f}",f"{r['delivery_refund']/100:.2f}",r["delivery_method"],r["delivery_region"] or ""])
     return ("text/csv; charset=utf-8",out.getvalue().encode("utf-8-sig"))
 
 def decimal_hundredths(value,maximum,label):
@@ -967,7 +1046,7 @@ def customer_document(c,uid,ref):
         (SELECT ref FROM demo_transfers t WHERE t.payment_ref=p.ref) AS transfer_ref
         FROM demo_payments p WHERE ref=? AND buyer=? AND status='simulated_success'""",(ref,uid)).fetchone()
     require(p,"Demo payment not found.",404)
-    rows=[dict(r) for r in c.execute("""SELECT o.id,o.product,o.quantity,o.unit_price,o.amount,o.delivery_status,o.original_unit_price,o.promo_code,
+    rows=[dict(r) for r in c.execute("""SELECT o.id,o.product,o.quantity,o.unit_price,o.amount,o.delivery_status,o.original_unit_price,o.promo_code,o.delivery_method,o.delivery_region,o.delivery_fee,
         COALESCE(pr.shop,'Seller '||o.seller) AS shop,o.seller,o.demo_recipient,o.demo_address,o.demo_area,
         COALESCE(r.amount,0) AS refund,r.ref AS refund_ref
         FROM orders o LEFT JOIN profiles pr ON pr.uid=o.seller LEFT JOIN demo_refunds r ON r.order_id=o.id
@@ -1122,6 +1201,8 @@ def route(path, post, d, session, device="Browser"):
             require(img,"Image not found",404)
             return ("image/jpeg",img["jpeg"])
         require(uid,"Sign in first",401)
+        if path=="/api/delivery-rates" and not post:
+            return {"demo_only":True,"rates":delivery_rates(c)}
         if path=="/api/saved" and not post:
             return {"products":product_list(c,uid,saved=True),
               "shops":[public_shop(c,uid,r["seller"]) for r in c.execute("SELECT f.seller FROM follows f JOIN users u ON u.id=f.seller WHERE f.uid=? AND u.suspended=0 AND u.seller_status='approved' ORDER BY f.seller DESC LIMIT 100",(uid,))]}
@@ -1314,7 +1395,7 @@ def route(path, post, d, session, device="Browser"):
             account_update(c,uid,"payout","Demo payout requested. Awaiting owner decision.",now)
             return {"ref":ref,"amount":amount,"status":"requested"}
         if path=="/api/notifications" and not post:
-            rows=[dict(r) for r in c.execute("""SELECT n.id,n.order_id,n.event,n.created_at,n.read_at,o.product
+            rows=[dict(r) for r in c.execute("""SELECT n.id,n.order_id,n.event,n.created_at,n.read_at,o.product,o.delivery_method
                 FROM notifications n JOIN orders o ON o.id=n.order_id WHERE n.uid=? ORDER BY n.id DESC LIMIT 50""",(uid,))]
             unread=c.execute("SELECT COUNT(*) FROM notifications WHERE uid=? AND read_at IS NULL",(uid,)).fetchone()[0]
             return {"items":rows,"unread":unread}
@@ -1426,14 +1507,19 @@ def route(path, post, d, session, device="Browser"):
             lines=cart_lines(d.get("items"))
             require(d.get("demo_only") is True,"Confirm that this is a simulated checkout")
             # Delivery information is explicitly fictional, not real customer information.
-            recipient=clean(d.get("recipient"),80); address=clean(d.get("address"),180); area=clean(d.get("area"),80)
+            recipient=clean(d.get("recipient"),80)
+            method,region,delivery_quote,checkout_quote=delivery_selection(d)
+            if method=="collection":
+                address="Collect from seller (demo)";area="Demo collection"
+            else:
+                address=clean(d.get("address"),180);area=clean(d.get("area"),80)
             scenario=d.get("scenario","success")
             require(isinstance(scenario,str) and scenario in ("success","declined","cancelled","transfer"),"Select a valid demo payment outcome")
             # Preserve the previous success fingerprint for safe retries across upgrades.
             code=promo_code(d["promo_code"]) if "promo_code" in d else None
             quoted=d.get("promo_total")
             require(code is None or (type(quoted)==int and quoted>0),"Apply the demo code and review the discounted total.")
-            fingerprint=hashlib.sha256(json.dumps([lines,recipient,address,area]+([] if scenario=="success" else [scenario])+([] if code is None else [code,quoted]),ensure_ascii=False).encode()).hexdigest()
+            fingerprint=hashlib.sha256(json.dumps([lines,recipient,address,area]+([] if scenario=="success" else [scenario])+([] if code is None else [code,quoted])+([] if method=="legacy" else [method,region,delivery_quote,checkout_quote]),ensure_ascii=False).encode()).hexdigest()
             c.execute("BEGIN IMMEDIATE")
             require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0",(uid,)).fetchone(),"Account unavailable",403)
             prior=c.execute("SELECT fingerprint,receipt FROM checkouts WHERE uid=? AND request_key=?",(uid,key)).fetchone()
@@ -1444,14 +1530,21 @@ def route(path, post, d, session, device="Browser"):
             if code:
                 verified,_=apply_promo(c,verified,code,now)
                 require(sum(p["price"]*qty for p,qty in verified)==quoted,"Demo discount changed. Apply the code again and review the total.",409)
+            verified=attach_delivery(c,verified,method,region)
+            delivery_fee=sum(line_delivery(p) for p,qty in verified)
+            merchandise=sum(p["price"]*qty for p,qty in verified)
+            amount=merchandise+delivery_fee
+            if method!="legacy":
+                require(delivery_quote==delivery_fee and checkout_quote==amount,
+                        "Delivery charge or checkout total changed. Refresh your cart and review the new amount.",409)
             ref=demo_ref("D-")
-            amount=sum(p["price"]*qty for p,qty in verified)
             if scenario=="transfer":
                 # No stock reservation, sale, wallet balance or payment record until matched.
                 require(c.execute("SELECT COUNT(*) FROM demo_transfers WHERE buyer=? AND status='pending' AND expires_at>?",(uid,now)).fetchone()[0]<10,"Cancel an outstanding demo transfer before creating another.",409)
                 transfer_ref="BT-D-"+secrets.token_hex(10).upper()
                 snapshots=[{"id":p["id"],"seller":p["uid"],"name":p["name"],"quantity":qty,"price":p["price"],
-                            **({"promo_code":p["promo_code"],"original_unit_price":p["original_unit_price"]} if isinstance(p,dict) and p.get("promo_code") else {})} for p,qty in verified]
+                            **({"promo_code":p["promo_code"],"original_unit_price":p["original_unit_price"]} if isinstance(p,dict) and p.get("promo_code") else {}),
+                            **({"delivery_method":p["delivery_method"],"delivery_region":p["delivery_region"],"delivery_fee":p["delivery_fee"]} if isinstance(p,dict) and p.get("delivery_method") else {})} for p,qty in verified]
                 c.execute("INSERT INTO demo_transfers(ref,buyer,request_key,amount,lines,recipient,address,area,status,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,'pending',?,?)",
                           (transfer_ref,uid,key,amount,json.dumps(snapshots),recipient,address,area,now,now+86400))
                 result={"ok":True,"payment_status":"awaiting_transfer","transfer_ref":transfer_ref,"amount":amount,"commission":0,"orders":[]}
@@ -1497,7 +1590,7 @@ def route(path, post, d, session, device="Browser"):
             return finance_csv(c,path.rsplit("/",1)[-1],uid)
         if path=="/api/orders" and not post:
             c.execute("BEGIN")
-            rows=[dict(r) for r in c.execute("""SELECT o.id,o.product,o.amount,o.commission,o.created_at,o.delivery_status,o.updated_at,o.quantity,o.unit_price,o.checkout_id,o.demo_recipient,o.demo_address,o.demo_area,o.demo_payment_ref,o.demo_tracking,o.promo_code,o.original_unit_price,
+            rows=[dict(r) for r in c.execute("""SELECT o.id,o.product,o.amount,o.commission,o.created_at,o.delivery_status,o.updated_at,o.quantity,o.unit_price,o.checkout_id,o.demo_recipient,o.demo_address,o.demo_area,o.demo_payment_ref,o.demo_tracking,o.promo_code,o.original_unit_price,o.delivery_method,o.delivery_region,o.delivery_fee,
                 CASE WHEN o.seller=? THEN 'Sale' ELSE 'Purchase' END AS role,
                 COALESCE(pr.shop,'Seller '||o.seller) AS shop,
                 r.rating AS review_rating,r.comment AS review_comment,r.hidden AS review_hidden
@@ -1551,7 +1644,7 @@ def route(path, post, d, session, device="Browser"):
             require(order,"Sale not found",404)
             require(transitions.get(order["delivery_status"])==target,"Refresh Orders. Follow the next delivery step.",409)
             require(not c.execute("SELECT 1 FROM order_cases WHERE order_id=? AND state='open'",(oid,)).fetchone(),"Delivery is paused during the open demo case",409)
-            tracking=demo_ref("TRACK-D-") if target=="dispatched" else order["demo_tracking"]
+            tracking=demo_ref("COLLECT-D-" if order["delivery_method"]=="collection" else "TRACK-D-") if target=="dispatched" else order["demo_tracking"]
             c.execute("UPDATE orders SET delivery_status=?,updated_at=?,demo_tracking=? WHERE id=?",(target,now,tracking,oid))
             c.execute("INSERT INTO order_events(order_id,status,created_at) VALUES(?,?,?)",(oid,target,now))
             notify_order(c,order["buyer"],oid,target,now)
@@ -1623,7 +1716,7 @@ def owner_overview():
         listings=[dict(r) for r in c.execute("""SELECT p.id,p.name,p.price,p.stock,p.hidden,p.paused,p.revision,p.category,p.description,p.uid AS seller,u.suspended,u.seller_status,p.featured,
             COALESCE(pr.shop,'Seller '||p.uid) AS shop FROM products p JOIN users u ON u.id=p.uid
             LEFT JOIN profiles pr ON pr.uid=p.uid ORDER BY p.id DESC LIMIT 250""")]
-        orders=[dict(r) for r in c.execute("""SELECT id,buyer,seller,product,amount,commission,created_at,delivery_status,updated_at,quantity,unit_price,checkout_id,demo_payment_ref,demo_tracking
+        orders=[dict(r) for r in c.execute("""SELECT id,buyer,seller,product,amount,commission,created_at,delivery_status,updated_at,quantity,unit_price,checkout_id,demo_payment_ref,demo_tracking,delivery_method,delivery_region,delivery_fee
             FROM orders ORDER BY id DESC LIMIT 250""")]
         cases=[dict(r) for r in c.execute("""SELECT a.*,o.buyer,o.seller,o.product,o.amount,o.commission,o.delivery_status,
             COALESCE(pr.shop,'Seller '||o.seller) AS shop,r.ref AS refund_ref,r.amount AS refund_amount,r.commission AS reversed_commission
@@ -1684,13 +1777,13 @@ def csv_cell(value):
 def owner_export():
     out=io.StringIO(newline="")
     writer=csv.writer(out)
-    writer.writerow(["Demo order ID","Date UTC","Buyer ID","Seller ID","Product","Gross MUR","Commission MUR","Seller share MUR","Delivery status","Quantity","Unit price MUR","Checkout reference","Demo refund MUR","Reversed commission MUR","Net MUR","Demo tracking"])
+    writer.writerow(["Demo order ID","Date UTC","Buyer ID","Seller ID","Product","Gross MUR","Commission MUR","Seller share MUR","Delivery status","Quantity","Unit price MUR","Checkout reference","Demo refund MUR","Reversed commission MUR","Net MUR","Demo tracking","Merchandise MUR","Delivery fee MUR","Fulfilment method","District"])
     with db() as c:
         for r in c.execute("SELECT * FROM orders ORDER BY id DESC LIMIT 10000"):
             stamp=datetime.fromtimestamp(r["created_at"],timezone.utc).isoformat() if r["created_at"] else ""
             writer.writerow([r["id"],stamp,r["buyer"],r["seller"],csv_cell(r["product"]),f'{r["amount"]/100:.2f}',f'{r["commission"]/100:.2f}',f'{(r["amount"]-r["commission"])/100:.2f}',r["delivery_status"],r["quantity"],f'{r["unit_price"]/100:.2f}',r["checkout_id"] or "",
                 f'{(r["amount"] if r["delivery_status"]=="refunded" else 0)/100:.2f}',f'{(r["commission"] if r["delivery_status"]=="refunded" else 0)/100:.2f}',
-                f'{(0 if r["delivery_status"]=="refunded" else r["amount"])/100:.2f}',r["demo_tracking"] or ""])
+                f'{(0 if r["delivery_status"]=="refunded" else r["amount"])/100:.2f}',r["demo_tracking"] or "",f'{(r["amount"]-r["delivery_fee"])/100:.2f}',f'{r["delivery_fee"]/100:.2f}',r["delivery_method"],r["delivery_region"] or ""])
         owner_audit(c,"Export demo transactions","Latest 10000 orders maximum")
     return ("text/csv; charset=utf-8",out.getvalue().encode("utf-8-sig"))
 
@@ -1702,6 +1795,19 @@ def owner_route(path,post,d,token):
         with owner_lock: owner_sessions.pop(owner_token_key(token),None)
         return {"ok":True}
     if path=="overview" and not post: return owner_overview()
+    if path=="deliveries" and not post:
+        with db() as c:
+            c.execute("BEGIN")
+            return delivery_monitor(c)
+    if path=="delivery-rate" and post:
+        require(d.get("demo_only") is True,"Confirm illustrative demo rate only.")
+        region=d.get("region");fee=d.get("fee");revision=d.get("revision")
+        require(isinstance(region,str) and type(fee)==int and 0<=fee<=100000 and type(revision)==int and revision>=0,"Invalid demo rate.")
+        with db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            require(c.execute("UPDATE demo_delivery_rates SET fee=?,revision=revision+1 WHERE region=? AND revision=?",(fee,region,revision)).rowcount,"Rate changed or unavailable. Refresh deliveries.",409)
+            owner_audit(c,"Update fictional delivery rate",region+" · Rs "+format(fee/100,".2f"))
+        return {"ok":True}
     if path=="feature" and post:
         kind=d.get("kind");target=d.get("id");featured=d.get("featured")
         require(kind in ("shop","product") and type(target)==int and 0<target<=2**63-1 and type(featured)==bool,"Invalid feature request")
@@ -1966,5 +2072,5 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(500,{"error":"Server error. Try again."})
 if __name__=="__main__":
     port=int(os.environ.get("PORT","8000"))
-    print(f"VYRO LIVE 25.0 private test listening on {port}",flush=True)
+    print(f"VYRO LIVE 26.0 private test listening on {port}",flush=True)
     ThreadingHTTPServer(("0.0.0.0",port),Handler).serve_forever()

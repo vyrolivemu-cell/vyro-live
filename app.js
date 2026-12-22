@@ -11,10 +11,11 @@ const categories=["Electronics","Fashion","Beauty","Home & Living","Sports & Out
 let shopDirectory=[],activeShop=null,shopState=null,shopRequest=0,categoryRequest=0,marketCategory="",categoryProducts=null;
 let cart=[],pendingCheckout=null,cartLoaded=false;
 let promoQuote=null,savedState=null,featuredState=null,sharedProduct=null,eventRequest=0;
+let deliveryRates=[],deliveryRateRequest=0;
 let token="",me=null,products=[],myProducts=[],orders=[],filter="all",page="discover",photo="",photoBusy=false,photoVersion=0,pending=new Set();
 try{token=sessionStorage.getItem("vyro10-session")||""}catch{}
 function setToken(t){
- if(token!==t){promoQuote=null;savedState=null;featuredState=null;sharedProduct=null;$("cartPromoCode").value="";$("savedProducts").replaceChildren();$("savedShops").replaceChildren();$("myEvents").replaceChildren();$("myPromos").replaceChildren();caseOrder=null;if($("caseDialog").open)$("caseDialog").close();$("caseNote").value="";paymentHistory=[];transferState=[];sellerFinance=null;if(typeof VyroFinance!=="undefined")VyroFinance.clearPrint();$("transferList").replaceChildren();$("sellerFinanceReport").replaceChildren();$("sellerFinanceCsv").disabled=true;$("sellerFinancePrint").disabled=true;walletState=null;pendingPayout=null;status("payoutStatus","");try{sessionStorage.removeItem("vyro18-payout")}catch{};clearRecovery();clearSecurity();clearLaunchViews();accountUpdates={items:[],unread:0};activeShop=null;shopState=null;shopDirectory=[];categoryProducts=null;cart=[];pendingCheckout=null;cartLoaded=false;sellerStats=null;notificationState={items:[],unread:0};stockProduct=null;reviewOrder=null;try{sessionStorage.removeItem("vyro12-cart")}catch{}}
+ if(token!==t){deliveryRates=[];deliveryRateRequest++;$("deliveryMethod").value="";resetDistricts();promoQuote=null;savedState=null;featuredState=null;sharedProduct=null;$("cartPromoCode").value="";$("savedProducts").replaceChildren();$("savedShops").replaceChildren();$("myEvents").replaceChildren();$("myPromos").replaceChildren();caseOrder=null;if($("caseDialog").open)$("caseDialog").close();$("caseNote").value="";paymentHistory=[];transferState=[];sellerFinance=null;if(typeof VyroFinance!=="undefined")VyroFinance.clearPrint();$("transferList").replaceChildren();$("sellerFinanceReport").replaceChildren();$("sellerFinanceCsv").disabled=true;$("sellerFinancePrint").disabled=true;walletState=null;pendingPayout=null;status("payoutStatus","");try{sessionStorage.removeItem("vyro18-payout")}catch{};clearRecovery();clearSecurity();clearLaunchViews();accountUpdates={items:[],unread:0};activeShop=null;shopState=null;shopDirectory=[];categoryProducts=null;cart=[];pendingCheckout=null;cartLoaded=false;sellerStats=null;notificationState={items:[],unread:0};stockProduct=null;reviewOrder=null;try{sessionStorage.removeItem("vyro12-cart")}catch{}}
  token=t;try{if(t)sessionStorage.setItem("vyro10-session",t);else sessionStorage.removeItem("vyro10-session")}catch{}
 }
 function restoreCart(){
@@ -56,7 +57,7 @@ function navigate(destination,sharedId=null){
  if(destination==="saved")loadSaved().catch(e=>notice(e.message,true));
  if(destination==="growth")loadGrowth().catch(e=>notice(e.message,true));
  if(destination==="discover")loadFeatured().catch(()=>{});
- if(destination==="cart"){renderCart();if(me&&!pendingCheckout)loadProducts().catch(e=>notice(e.message,true))}
+ if(destination==="cart"){renderCart();if(me&&!pendingCheckout){loadProducts().catch(e=>notice(e.message,true));loadDeliveryRates().catch(e=>status("deliveryQuoteStatus",e.message,true))}}
  if(destination==="live")listLive(sharedId).catch(e=>notice(e.message,true));
  if(destination==="orders"&&me)loadOrders().catch(e=>notice(e.message,true));
  if(destination==="studio"&&me)refreshSellerAccess().catch(e=>notice(e.message,true));
@@ -285,6 +286,8 @@ function openEdit(p){
 }
 const deliverySteps=["placed","confirmed","packed","dispatched","delivered"];
 const deliveryNames={placed:"Order placed",confirmed:"Confirmed",packed:"Packed",dispatched:"Dispatched",delivered:"Delivered",refunded:"Demo refunded",case_opened:"Order support case opened",case_response:"Seller response received",case_refunded:"Demo refund recorded",case_rejected:"Order support case rejected"};
+function fulfilmentName(method){return method==="home"?"Home delivery":method==="collection"?"Seller collection":"Legacy demo"}
+function orderStep(o,step){if(o.delivery_method==="collection"){if(step==="dispatched")return "Ready for collection";if(step==="delivered")return "Collected"}return deliveryNames[step]||step}
 function orderDate(n){return n?new Date(n*1000).toLocaleString("en-MU",{timeZone:"Indian/Mauritius",dateStyle:"medium",timeStyle:"short"}):"Date not recorded"}
 function totals(){
  const sales=orders.filter(o=>o.role==="Sale");const gross=sales.reduce((n,o)=>n+o.amount,0),fee=sales.reduce((n,o)=>n+o.commission,0);
@@ -299,25 +302,28 @@ function renderOrders(){
  const q=$("orderQuery").value.trim().toLowerCase(),state=$("orderStatusFilter").value;
  const filtered=orders.filter(o=>(orderFilter==="all"||o.role===orderFilter)&&
  (state==="all"||(state==="cases"?o.case?.state==="open":state==="outstanding"?deliverySteps.slice(0,-1).includes(o.delivery_status):o.delivery_status===state))&&
- [o.product,o.id,o.checkout_id,o.demo_payment_ref,o.shop].some(v=>String(v??"").toLowerCase().includes(q)));
+ [o.product,o.id,o.checkout_id,o.demo_payment_ref,o.shop,o.demo_tracking,o.delivery_region].some(v=>String(v??"").toLowerCase().includes(q)));
  $("orderList").replaceChildren(...(filtered.length?filtered.map(o=>{
  const line=node("div","order"),left=node("div"),right=node("div","amount",money(o.amount));
  left.append(node("strong","",o.product),node("p","muted",o.role+" · Demo order #"+o.id),node("p","muted",(o.quantity||1)+" × "+money(o.unit_price??o.amount)),node("p","muted","VYRO commission "+money(o.commission)));
  if(o.promo_code)left.append(node("p","muted","Demo code "+o.promo_code+" · saved "+money((o.original_unit_price-o.unit_price)*o.quantity)));
+ if(o.delivery_method&&o.delivery_method!=="legacy"){left.append(node("p","muted","Product subtotal "+money(o.amount-o.delivery_fee)),node("p","muted","Delivery fee (allocated) "+money(o.delivery_fee)))}
  if(o.role==="Sale")left.append(node("p","muted","Seller share "+money(o.amount-o.commission)));
  const detail=node("div","order-detail");
- detail.append(node("span","delivery-pill",deliveryNames[o.delivery_status]||"Order placed"),node("p","muted","Shop: "+o.shop+" · "+orderDate(o.created_at)));
+ detail.append(node("span","delivery-pill",orderStep(o,o.delivery_status)||"Order placed"),node("p","muted","Shop: "+o.shop+" · "+orderDate(o.created_at)));
  if(o.checkout_id)detail.append(node("p","muted","Checkout "+o.checkout_id));
- if(o.demo_tracking)detail.append(node("p","payment-reference","Fictional tracking: "+o.demo_tracking));
+ if(o.delivery_method&&o.delivery_method!=="legacy")detail.append(node("p","muted",fulfilmentName(o.delivery_method)+(o.delivery_region?" · "+o.delivery_region:"")+" (demo only)"));
+ if(o.demo_tracking)detail.append(node("p","payment-reference",(o.delivery_method==="collection"?"Fictional collection reference: ":"Fictional tracking: ")+o.demo_tracking));
  if(o.demo_payment_ref)detail.append(node("p","payment-reference","Demo payment: "+o.demo_payment_ref));
- if(o.demo_recipient)detail.append(node("p","demo-address","Fictional delivery: "+o.demo_recipient+" · "+o.demo_address+" · "+o.demo_area));
+ if(o.demo_recipient)detail.append(node("p","demo-address",(o.delivery_method==="collection"?"Fictional collection: ":"Fictional delivery: ")+o.demo_recipient+" · "+o.demo_address+" · "+o.demo_area));
+ if(o.role==="Sale")detail.append(button(o.delivery_method==="collection"?"Print demo collection note":"Print demo delivery note","secondary",()=>VyroFinance.deliveryNote(o)));
  const progress=node("ol","delivery-progress");const current=deliverySteps.indexOf(o.delivery_status);
- deliverySteps.forEach((step,i)=>{const item=node("li",i<=current?"reached":"",deliveryNames[step]);if(i===current)item.setAttribute("aria-current","step");progress.append(item)});if(current>=0)detail.append(progress);
- if(o.history?.length){const history=node("details","order-history");history.append(node("summary","","Status history"));for(const event of o.history)history.append(node("p","muted",(deliveryNames[event.status]||event.status)+" · "+orderDate(event.created_at)));detail.append(history)}
+ deliverySteps.forEach((step,i)=>{const item=node("li",i<=current?"reached":"",orderStep(o,step));if(i===current)item.setAttribute("aria-current","step");progress.append(item)});if(current>=0)detail.append(progress);
+ if(o.history?.length){const history=node("details","order-history");history.append(node("summary","","Status history"));for(const event of o.history)history.append(node("p","muted",orderStep(o,event.status)+" · "+orderDate(event.created_at)));detail.append(history)}
  renderCase(o,detail);
  if(o.role==="Sale"&&o.case?.state!=="open"&&current>=0&&current<deliverySteps.length-1){
- const next=deliverySteps[current+1];detail.append(button("Mark "+deliveryNames[next].toLowerCase(),"primary",()=>task("status"+o.id,async()=>{
- if(!confirm("Update demo order #"+o.id+" to "+deliveryNames[next]+"?"))throw Error("No changes made.");
+ const next=deliverySteps[current+1];detail.append(button("Mark "+orderStep(o,next).toLowerCase(),"primary",()=>task("status"+o.id,async()=>{
+ if(!confirm("Update demo order #"+o.id+" to "+orderStep(o,next)+"?"))throw Error("No changes made.");
  await api("order/status",{id:o.id,status:next});await Promise.all([loadOrders(),loadSellerDashboard().catch(()=>{})])
  },"globalStatus","Delivery status updated.")))
  }
@@ -399,6 +405,37 @@ function changeQuantity(row,quantity){
  if(!Number.isInteger(quantity)||quantity<1||quantity>Math.min(99,p?.stock||0)){notice("Choose a quantity within available stock.",true);renderCart();return}
  row.quantity=quantity;saveCart();renderCart()
 }
+function resetDistricts(){
+ const blank=node("option","","Choose district");blank.value="";$("deliveryDistrict").replaceChildren(blank)
+}
+async function loadDeliveryRates(){
+ if(!me)return;const session=token,request=++deliveryRateRequest,data=await api("delivery-rates");
+ if(session!==token||request!==deliveryRateRequest)return;
+ deliveryRates=data.rates;const old=$("deliveryDistrict").value;resetDistricts();
+ for(const r of deliveryRates){const o=node("option","",r.region+" · "+money(r.fee)+" / seller");o.value=r.region;$("deliveryDistrict").append(o)}
+ if(deliveryRates.some(r=>r.region===old))$("deliveryDistrict").value=old;
+ renderCart()
+}
+function cartDelivery(total,valid){
+ const method=$("deliveryMethod").value,region=$("deliveryDistrict").value;
+ const rate=deliveryRates.find(x=>x.region===region);
+ const home=method==="home",collection=method==="collection";
+ $("deliveryDistrictField").hidden=!home;
+ $("deliveryDistrict").required=home;$("deliveryDistrict").disabled=!home||!!pendingCheckout;
+ $("deliveryAddressFields").hidden=collection;$("address").required=!collection;$("area").required=!collection;
+ $("address").disabled=collection||!!pendingCheckout;$("area").disabled=collection||!!pendingCheckout;
+ $("deliveryMethod").disabled=!!pendingCheckout;
+ $("deliveryBreakdown").hidden=true;
+ if(!valid||(!home&&!collection)||(home&&!rate)){$("deliveryQuoteStatus").textContent=home&&!rate?"Choose a district. Refresh demo rates if no districts appear.":"Select a delivery method. Home delivery is charged once per seller; collection is free.";return null}
+ const shops=new Map();
+ for(const row of cart){const p=products.find(x=>x.id===row.id);if(!p)return null;shops.set(p.seller,p.shop)}
+ const fee=home?rate.fee*shops.size:0;
+ const merchandise=promoQuote?promoQuote.amount:total;
+ $("deliveryBreakdown").hidden=false;$("deliveryFeeTotal").textContent=money(fee);$("deliveryGrandTotal").textContent=money(merchandise+fee);
+ $("deliveryShopBreakdown").textContent=home?shops.size+" seller(s) × "+money(rate.fee)+" for "+region:"Collect from each seller. No delivery charge.";
+ $("deliveryQuoteStatus").textContent="Fictional rate only. Commission excludes delivery fees.";
+ return {delivery_method:method,delivery_region:home?region:null,delivery_total:fee,checkout_total:merchandise+fee}
+}
 function renderCart(){
  const qty=cart.reduce((n,x)=>n+x.quantity,0);$("cartCount").textContent=qty;
  const body=$("cartItems");body.replaceChildren();
@@ -423,11 +460,13 @@ function renderCart(){
  $("cartPromo").hidden=!!pendingCheckout;
  $("promoTotals").hidden=!promoQuote;
  if(promoQuote){$("promoDiscount").textContent="−"+money(promoQuote.discount);$("promoTotal").textContent=money(promoQuote.amount)}
- if(pendingCheckout?.promo_code){$("cartTotal").textContent=money(pendingCheckout.promo_total)+" (quoted total)"}
+ if(pendingCheckout?.delivery_method){$("cartTotal").textContent=money(pendingCheckout.checkout_total)+" (locked simulated total)"}
+ else if(pendingCheckout?.promo_code){$("cartTotal").textContent=money(pendingCheckout.promo_total)+" (quoted total)"}
  $("applyPromo").disabled=!me||!valid||!!pendingCheckout;$("deliveryFields").hidden=!!pendingCheckout;
  $("deliveryFields").querySelectorAll("input").forEach(el=>el.disabled=!!pendingCheckout);
+ const delivery=cartDelivery(total,valid);
  $("paymentChoice").hidden=!!pendingCheckout;$("paymentScenario").disabled=!!pendingCheckout;
- $("checkoutButton").disabled=!me||(!pendingCheckout&&(!valid||($("cartPromoCode").value.trim()&&!promoQuote)))||pending.has("checkout");
+ $("checkoutButton").disabled=!me||(!pendingCheckout&&(!valid||!delivery||($("cartPromoCode").value.trim()&&!promoQuote)))||pending.has("checkout");
  $("checkoutButton").textContent=pendingCheckout?"Retry same demo request":$("paymentScenario").value==="transfer"?"Create demo transfer reference":"Simulate payment";
  if(pendingCheckout&&!pending.has("checkout"))status("checkoutStatus","A checkout is awaiting confirmation. Retry the same request to avoid duplicate orders.",true);
 }
@@ -440,12 +479,13 @@ async function checkout(){
  if(!cart.length)throw Error("Your cart is empty.");
  const items=cart.map(row=>{const p=products.find(x=>x.id===row.id);if(!p||p.price!==row.price||p.stock<row.quantity||p.seller===me.id)throw Error("Review changed prices and stock first.");return {id:row.id,quantity:row.quantity,expected_price:row.price}});
  if($("cartPromoCode").value.trim()&&!promoQuote)throw Error("Apply or remove the demo discount code first.");
- pendingCheckout={...(promoQuote?{promo_code:promoQuote.code,promo_total:promoQuote.amount}:{}),key:freshKey(),items,recipient:$("recipient").value.trim(),address:$("address").value.trim(),area:$("area").value.trim(),demo_only:true,scenario:$("paymentScenario").value};saveCart();
+ const delivery=cartDelivery(cart.reduce((n,x)=>n+x.price*x.quantity,0),true);if(!delivery)throw Error("Choose delivery or collection and review the total.");
+ pendingCheckout={...delivery,...(promoQuote?{promo_code:promoQuote.code,promo_total:promoQuote.amount}:{}),key:freshKey(),items,recipient:$("recipient").value.trim(),address:$("address").value.trim(),area:$("area").value.trim(),demo_only:true,scenario:$("paymentScenario").value};saveCart();
  }
  pending.add("checkout");renderCart();status("checkoutStatus","Processing simulated payment…");
  let result;
  try{result=await api("checkout",pendingCheckout)}catch(e){
- if(e.status>=400&&e.status<500){pendingCheckout=null;promoQuote=null;saveCart();await loadProducts().catch(()=>{});}
+ if(e.status>=400&&e.status<500){pendingCheckout=null;promoQuote=null;saveCart();await Promise.all([loadProducts().catch(()=>{}),loadDeliveryRates().catch(()=>{})]);}
  throw e
  }
  if(result.payment_status==="awaiting_transfer"){
@@ -490,7 +530,8 @@ function renderTransfers(){
   const card=node("article","finance-record"),head=node("div","finance-record-head");
   head.append(node("strong","",money(r.amount)),node("span","finance-status "+(r.status==="matched"?"success":"unsuccessful"),VyroFinance.states[r.status]||r.status));
   card.append(head,node("p","payment-reference",r.ref),node("p","muted",orderDate(r.created_at)));
-  for(const i of r.items)card.append(node("p","muted",i.name+" × "+i.quantity+" · "+money(i.price*i.quantity)));
+  for(const i of r.items)card.append(node("p","muted",i.name+" × "+i.quantity+" · "+money(i.price*i.quantity)+(i.delivery_method?" · "+fulfilmentName(i.delivery_method)+" fee "+money(i.delivery_fee):"")));
+  if(r.items.some(i=>i.delivery_method))card.append(node("p","muted","Total delivery charges: "+money(r.items.reduce((n,i)=>n+(i.delivery_fee||0),0))+" · Included in quoted amount"));
   if(r.status==="pending"){
    card.append(node("p","muted","Expires "+orderDate(r.expires_at)+". No stock is reserved. Ask the owner to import an exact fictional credit."),button("Cancel demo request","secondary",()=>{if(confirm("Cancel this fictional transfer request?"))task("transfer-cancel",async()=>{await api("transfer/cancel",{ref:r.ref,demo_only:true});await loadTransfers()},"globalStatus","Demo transfer cancelled.")}));
   }else if(r.status==="matched"){
@@ -604,7 +645,7 @@ function renderSellerDashboard(){
  }
  const d=sellerStats.periods[$("salesPeriod").value]||sellerStats.periods.all;
  $("sellerGross").textContent=money(d.gross);$("sellerShare").textContent=money(d.share);$("sellerCommission").textContent=money(d.commission);
- $("sellerRefundSummary").textContent="Demo refunds: "+money(d.refunds||0)+" · Net sales: "+money(d.net_gross??d.gross)+" · Net earnings: "+money(d.net_share??d.share)+" · Net VYRO commission: "+money(d.net_commission??d.commission)+" (by original sale date)";
+ $("sellerRefundSummary").textContent="Demo refunds: "+money(d.refunds||0)+" · Net sales: "+money(d.net_gross??d.gross)+" · Net earnings: "+money(d.net_share??d.share)+" · Net VYRO commission: "+money(d.net_commission??d.commission)+" (by original sale date)"+(d.delivery_fee?" · Includes delivery "+money(d.delivery_fee)+"; delivery refunds "+money(d.delivery_refunds):"");
  $("sellerUnits").textContent=d.orders+" / "+d.units;
  $("fulfillmentSummary").replaceChildren(...[...deliverySteps,"refunded"].map(step=>{
  const row=node("div","fulfillment-row");row.append(node("span","",deliveryNames[step]),node("strong","",String(sellerStats.fulfillment[step]||0)));return row
@@ -673,7 +714,7 @@ function renderNotifications(){
  if(!notificationState.items.length){target.append(empty("No order updates yet."));return}
  for(const n of notificationState.items){
  const row=node("article","update-item"+(!n.read_at?" unread":"")),info=node("div");
- info.append(node("strong","",n.event==="new_sale"?"New demo sale":deliveryNames[n.event]||"Order updated"),node("p","",n.product+" · Order #"+n.order_id),node("p","muted",orderDate(n.created_at)));
+ info.append(node("strong","",n.event==="new_sale"?"New demo sale":orderStep(n,n.event)||"Order updated"),node("p","",n.product+" · Order #"+n.order_id),node("p","muted",orderDate(n.created_at)));
  const actions=node("div","update-actions");
  actions.append(button("View order","secondary",()=>task("open-update",async()=>{
  if(!n.read_at)await api("notifications/read",{id:n.id});
@@ -788,6 +829,9 @@ function setupInstall(){
  };
 }
 function bind(){
+ $("deliveryMethod").onchange=renderCart;$("deliveryDistrict").onchange=renderCart;
+ $("refreshDeliveryRates").onclick=()=>task("delivery-rates",loadDeliveryRates,"deliveryQuoteStatus","Fictional rates refreshed.");
+ $("sellerDeliveries").onclick=()=>{orderFilter="Sale";updateOrderFilters();$("orderStatusFilter").value="outstanding";$("orderQuery").value="";renderOrders()};
  $("refreshEvents").onclick=()=>task("events",()=>loadEvents());
  $("refreshSaved").onclick=()=>task("saved",loadSaved);
  $("refreshGrowth").onclick=()=>task("growth",loadGrowth);

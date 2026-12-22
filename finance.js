@@ -39,7 +39,7 @@ const VyroFinance=(()=>{
  function requestPrint(r){
    print(r.status==="matched"?"Demo transfer receipt":"Demo transfer request",r.ref+" · "+(states[r.status]||r.status)+" · "+new Date(r.created_at*1000).toLocaleString("en-MU",{timeZone:"Indian/Mauritius"}),[
      make("p","No real bank transfer. Do not send money."),
-     tbl(["Product","Quantity","Unit price","Total"],r.items.map(i=>[i.name,i.quantity,money(i.price),money(i.price*i.quantity)])),
+     tbl(["Product","Quantity","Unit price","Delivery fee","Total"],r.items.map(i=>[i.name,i.quantity,money(i.price),money(i.delivery_fee),money(i.price*i.quantity+(i.delivery_fee||0))])),
      make("h2","Total: "+money(r.amount)),make("p",r.payment_ref?"Demo payment: "+r.payment_ref+" · Demo order(s): "+(r.orders||[]).join(", ")+" · Demo refunds: "+money(r.refunded):"No order created until an exact fictional credit is matched.")
    ])
  }
@@ -53,10 +53,11 @@ const VyroFinance=(()=>{
    target.replaceChildren();
    const t=r.totals;
    const kpis=make("div",undefined,"seller-kpis");
-   for(const [label,v] of [["Gross demo sales",t.gross],["Net sales",t.net_sales],["Net VYRO commission",t.net_commission],["Net seller earnings",t.net_share]]){
+   for(const [label,v] of [["Gross incl. delivery",t.gross],["Net sales",t.net_sales],["Net VYRO commission",t.net_commission],["Net seller earnings",t.net_share]]){
      const card=make("div");card.append(make("span",label),make("strong",money(v)));kpis.append(card)
    }
    target.append(make("p",range(r)+" · "+r.scope+" · Mauritius time","muted"),kpis,make("p","Original commission: "+money(t.commission)+" · Demo refunds: "+money(t.refunds)+" · Reversed commission: "+money(t.reversed)+" · "+t.count+" order line(s)","muted"));
+   if(r.delivery)target.append(make("p","Included delivery fees: "+money(r.delivery.gross)+" · Refunded delivery fees: "+money(r.delivery.refunds)+" · Net delivery fees: "+money(r.delivery.net)+". Commission excludes delivery.","muted"));
    if(owner){
      target.append(make("h3","Seller breakdown"));
      const wrap=make("div",undefined,"finance-scroll");
@@ -65,15 +66,16 @@ const VyroFinance=(()=>{
    target.append(make("h3","Order lines"));
    if(r.rows_truncated)target.append(make("p","Showing latest "+r.limit+" of "+t.count+" order lines. Totals include all lines; CSV exports up to 10,000.","muted"));
    const wrap=make("div",undefined,"finance-scroll");
-   wrap.append(tbl(["Order","Product","Gross","Refunds","Original commission","Reversed","Net commission","Net earnings"],r.orders.map(o=>["#"+o.id,o.product+" × "+o.quantity,money(o.gross),money(o.refunds),money(o.commission),money(o.reversed),money(o.net_commission),money(o.net_share)])));
+   wrap.append(tbl(["Order","Product","Gross incl. delivery","Delivery fee","Refunds","Original commission","Reversed","Net commission","Net earnings"],r.orders.map(o=>["#"+o.id,o.product+" × "+o.quantity,money(o.gross),money(o.delivery_fee),money(o.refunds),money(o.commission),money(o.reversed),money(o.net_commission),money(o.net_share)])));
    target.append(wrap)
  }
  function reportPrint(r,owner=false){
    const t=r.totals, body=[make("p","Sales attributed to original sale date (Mauritius time). Later recorded refunds adjust the original sale period. Processing fees, taxes and payouts excluded."),
      tbl(["Gross sales","Refunds","Net sales","Net commission","Net seller earnings"],[[money(t.gross),money(t.refunds),money(t.net_sales),money(t.net_commission),money(t.net_share)]]),
      make("p","Original commission "+money(t.commission)+" · Reversals "+money(t.reversed)+" · "+t.count+" order line(s).")];
+   if(r.delivery)body.push(make("p","Gross and net sales include delivery. Delivery fees: "+money(r.delivery.gross)+" · Refunded fees: "+money(r.delivery.refunds)+" · Net fees: "+money(r.delivery.net)+". Commission excludes delivery."));
    if(owner)body.push(make("h2","Seller breakdown (latest report, up to 250 sellers)"),tbl(["Shop","Gross","Net commission","Net earnings"],r.sellers.map(s=>[s.shop+" #"+s.seller,money(s.gross),money(s.net_commission),money(s.net_share)])));
-   body.push(make("h2","Demo order lines"),tbl(["Order","Product","Gross","Refunds","Commission","Reversed","Net commission","Net earnings"],r.orders.map(o=>["#"+o.id,o.product+" × "+o.quantity,money(o.gross),money(o.refunds),money(o.commission),money(o.reversed),money(o.net_commission),money(o.net_share)])));
+   body.push(make("h2","Demo order lines"),tbl(["Order","Product","Gross incl. delivery","Fee","Refunds","Commission","Reversed","Net commission","Net earnings"],r.orders.map(o=>["#"+o.id,o.product+" × "+o.quantity,money(o.gross),money(o.delivery_fee),money(o.refunds),money(o.commission),money(o.reversed),money(o.net_commission),money(o.net_share)])));
    if(r.rows_truncated)body.push(make("p","Only "+r.limit+" order lines printed; totals include all lines. Use CSV for further detail."));
    print(owner&&r.seller_id===null?"Demo finance report":"Demo seller sales & commission statement",range(r)+" · "+r.scope+" · MUR",body)
  }
@@ -84,13 +86,28 @@ const VyroFinance=(()=>{
    if(p.transfer_ref)body.push(make("p","Bank transfer rehearsal: "+p.transfer_ref));
    if(first.demo_recipient)body.push(make("p","Fictional recipient: "+first.demo_recipient+" · "+[first.demo_address,first.demo_area].filter(Boolean).join(" · ")));
    body.push(make("p","Seller names reflect current shop profiles. Historical records may lack fictional delivery information. No actual payment was collected or delivery arranged by this demo."));
-   body.push(tbl(["Order / shop","Product","Qty","Unit price","Gross","Refund"],lines.map(o=>["#"+o.id+" · "+o.shop+" #"+o.seller,o.product,o.quantity,money(o.unit_price),money(o.amount),money(o.refund)])));
+   body.push(tbl(["Order / shop","Product","Qty","Unit price","Delivery","Gross incl. delivery","Refund"],lines.map(o=>["#"+o.id+" · "+o.shop+" #"+o.seller,o.product,o.quantity,money(o.unit_price),money(o.delivery_fee),money(o.amount),money(o.refund)])));
+   const shipping=lines.reduce((n,o)=>n+(o.delivery_fee||0),0);
+   if(lines.some(o=>o.delivery_method&&o.delivery_method!=="legacy"))body.push(make("p","Fulfilment: "+(first.delivery_method==="collection"?"Seller collection": "Home delivery · "+first.delivery_region)+" (fictional)."),tbl(["Charge breakdown","MUR"],[["Discounted product subtotal",money(p.amount-shipping)],["Total delivery fees",money(shipping)]]));
    const discounted=lines.filter(o=>o.promo_code);
    if(discounted.length){body.push(tbl(["Discount code","Product","Before discount / unit","Discount"],discounted.map(o=>[o.promo_code,o.product,money(o.original_unit_price),money((o.original_unit_price-o.unit_price)*o.quantity)])))}
    body.push(tbl(["Summary","MUR"],[["Original simulated amount",money(p.amount)],["Demo refunds",money(doc.refunds)],["Net simulated amount",money(doc.net)]]));
    if(doc.refunds)body.push(make("p","Refund references: "+lines.filter(o=>o.refund_ref).map(o=>o.refund_ref).join(", ")));
-   body.push(make("p","Simulation only. Not a request for real payment, proof of payment, or tax invoice. Tax and delivery fees not calculated."));
+   body.push(make("p","Simulation only. Not a request for real payment, proof of payment, or tax invoice. Taxes not calculated. Delivery fees shown are fictional only."));
    print(invoice?"Customer demo invoice":"Customer demo payment receipt","VYRO LIVE · Mauritius · MUR",body)
+ }
+ function deliveryNote(o){
+   const method=o.delivery_method==="collection"?"Seller collection":o.delivery_method==="home"?"Home delivery":"Legacy demo delivery";
+   const state=({placed:"Order placed",confirmed:"Confirmed",packed:"Packed",dispatched:o.delivery_method==="collection"?"Ready for collection":"Dispatched",delivered:o.delivery_method==="collection"?"Collected":"Delivered",refunded:"Demo refunded"})[o.delivery_status]||o.delivery_status;
+   print(o.delivery_method==="collection"?"Demo collection note":"Demo delivery note","Demo order #"+o.id+" · "+dateTime(o.created_at),[
+     make("p","FICTIONAL ONLY — NOT A SHIPPING LABEL OR PROOF OF DELIVERY"),
+     make("p","Shop: "+o.shop+" · "+method+" · "+state),
+     make("p","Demo reference: "+(o.demo_tracking||"Not generated yet")),
+     make("p","Fictional recipient: "+(o.demo_recipient||"Not recorded")),
+     make("p","Fictional address / collection: "+[o.demo_address,o.demo_area,o.delivery_region].filter(Boolean).join(" · ")),
+     tbl(["Product","Quantity","Allocated fictional delivery charge"],[[o.product,o.quantity,money(o.delivery_fee)]]),
+     make("p",(o.case?.state==="open"?"OPEN DEMO CASE — fulfilment on hold. ":o.delivery_status==="refunded"?"REFUNDED — do not fulfil. ":"")+"No real delivery or collection arranged.")
+   ])
  }
  function estimateBody(r){
    return [
@@ -102,5 +119,5 @@ const VyroFinance=(()=>{
  }
  function estimateView(target,r){target.replaceChildren(...estimateBody(r))}
  function estimatePrint(r){print("Platform cost & earnings estimate",range(r)+" · MUR",estimateBody(r))}
- return {month,money,tbl,download,states,outcomes,requestPrint,receipt,report,reportPrint,clearPrint,reportAnchor,periodInput,range,customerPrint,estimateView,estimatePrint}
+ return {month,money,tbl,download,states,outcomes,requestPrint,receipt,report,reportPrint,clearPrint,reportAnchor,periodInput,range,customerPrint,deliveryNote,estimateView,estimatePrint}
 })();

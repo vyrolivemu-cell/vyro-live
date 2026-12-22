@@ -1,7 +1,7 @@
 "use strict";
 const $=id=>document.getElementById(id);
 let ownerToken="",snapshot=null,launchSnapshot=null,busy=false;
-let transferOverview=null,ownerFinance=null,ownerEstimate=null;
+let transferOverview=null,ownerFinance=null,ownerEstimate=null,deliveryMonitor=null;
 const fmt=new Intl.NumberFormat("en-MU",{minimumFractionDigits:2,maximumFractionDigits:2});
 const money=n=>"Rs "+fmt.format(Number(n||0)/100);
 const number=n=>Number(n||0).toLocaleString("en-MU");
@@ -10,6 +10,7 @@ function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className
 function label(text,cls=""){return el("span","pill "+cls,text)}
 function msg(text,error=false){const e=$("ownerNotice");e.textContent=text;e.classList.toggle("error",error);e.hidden=!text}
 function showGate(message=""){
+ deliveryMonitor=null;for(const id of ["deliveryMonitorSummary","ownerDeliveryRates","ownerDeliveryOrders","ownerDeliveryRegion"])$(id).replaceChildren();$("ownerDeliveryFee").value="";
  ownerToken="";snapshot=null;launchSnapshot=null;transferOverview=null;ownerFinance=null;clearEstimate();$("estimateRate").value="0";$("estimateFixed").value="0";$("estimateExpenses").value="0";$("ownerFinanceSeller").value="";if(typeof VyroFinance!=="undefined")VyroFinance.clearPrint();
  $("ownerTransfers").replaceChildren();$("ownerCredits").replaceChildren();$("ownerFinanceReport").replaceChildren();$("ownerFinanceCsv").disabled=true;$("ownerFinancePrint").disabled=true;$("statementCsv").value="";$("statementDemo").checked=false;txt("statementResult","");
  for(const id of ["ownerOrders","ownerUsers","ownerListings","ownerBroadcasts","ownerAudit","ownerReviews","ownerApplications","ownerPayments","ownerPayouts","ownerCases","ownerLaunchChecks","ownerSupportTickets","ownerRehearsals"])$(id).replaceChildren();
@@ -53,13 +54,44 @@ function moderation(path,data,prompt,success){
  if(!window.confirm(prompt))return;
  run(async()=>{await api(path,data);await refresh()},success)
 }
+function deliveryMethodName(m){return m==="home"?"Home delivery":m==="collection"?"Seller collection":"Legacy demo"}
+function deliveryStatusName(o){return ({placed:"Placed",confirmed:"Confirmed",packed:"Packed",dispatched:o.delivery_method==="collection"?"Ready for collection":"Dispatched",delivered:o.delivery_method==="collection"?"Collected":"Delivered",refunded:"Demo refunded"})[o.delivery_status]||o.delivery_status}
+function renderDeliveryOrders(){
+ if(!deliveryMonitor)return;
+ const m=$("ownerDeliveryMethod").value,st=$("ownerDeliveryStatus").value,q=$("ownerDeliverySearch").value.trim().toLowerCase();
+ const rows=deliveryMonitor.orders.filter(o=>(m==="all"||o.delivery_method===m)&&(st==="all"||(st==="outstanding"?["placed","confirmed","packed","dispatched"].includes(o.delivery_status):o.delivery_status===st))&&[o.id,o.product,o.shop,o.demo_tracking,o.delivery_region].some(v=>String(v??"").toLowerCase().includes(q))).map(o=>[
+ "#"+o.id,date(o.created_at),longText(o.shop+" #"+o.seller),longText(o.product+" × "+o.quantity),deliveryMethodName(o.delivery_method),o.delivery_region||"—",money(o.delivery_fee),label(deliveryStatusName(o),o.delivery_status==="delivered"?"green":"amber"),o.on_hold?label("Case hold","red"):"—",longText(o.demo_tracking||"—"),date(o.updated_at)]);
+ table("ownerDeliveryOrders",["Order","Date (MU)","Seller","Product","Method","District","Allocated fee","Status","Hold","Demo reference","Updated (MU)"],rows,"No matching fulfilment records.")
+}
+function renderDeliveryMonitor(){
+ if(!deliveryMonitor)return;
+ const groups=deliveryMonitor.groups,sums=[["Outstanding lines",groups.filter(g=>["placed","confirmed","packed","dispatched"].includes(g.delivery_status)).reduce((n,g)=>n+g.count,0)],["Delivered / collected",groups.filter(g=>g.delivery_status==="delivered").reduce((n,g)=>n+g.count,0)],["Home delivery lines",groups.filter(g=>g.delivery_method==="home").reduce((n,g)=>n+g.count,0)],["Collection lines",groups.filter(g=>g.delivery_method==="collection").reduce((n,g)=>n+g.count,0)]];
+ $("deliveryMonitorSummary").replaceChildren(...sums.map(([name,n])=>{const x=el("div");x.append(el("span","",name),el("strong","",number(n)));return x}));
+ table("ownerDeliveryRates",["District","Fictional charge per seller"],deliveryMonitor.rates.map(r=>[r.region,money(r.fee)]),"No rates.");
+ const old=$("ownerDeliveryRegion").value;$("ownerDeliveryRegion").replaceChildren(...deliveryMonitor.rates.map(r=>{const o=el("option","",r.region);o.value=r.region;return o}));
+ if(deliveryMonitor.rates.some(r=>r.region===old))$("ownerDeliveryRegion").value=old;
+ updateDeliveryRateInput();renderDeliveryOrders()
+}
+function updateDeliveryRateInput(){
+ const r=deliveryMonitor?.rates.find(x=>x.region===$("ownerDeliveryRegion").value);$("ownerDeliveryFee").value=r?(r.fee/100).toFixed(2):""
+}
+async function fetchDeliveries(){
+ const session=ownerToken,data=await api("deliveries");if(ownerToken!==session)return;deliveryMonitor=data;renderDeliveryMonitor()
+}
+async function saveDeliveryRate(){
+ if(!deliveryMonitor)return;
+ const r=deliveryMonitor.rates.find(x=>x.region===$("ownerDeliveryRegion").value),fee=Math.round(Number($("ownerDeliveryFee").value)*100);
+ if(!r||!Number.isSafeInteger(fee)||fee<0||fee>100000)throw Error("Enter a valid fictional rate from Rs 0 to Rs 1,000.");
+ if(!confirm("Change the fictional "+r.region+" rate to "+money(fee)+" per seller for new checkouts?"))return;
+ await api("delivery-rate",{region:r.region,fee,revision:r.revision,demo_only:true});await fetchDeliveries()
+}
 function renderOrders(){
  if(!snapshot)return;
  const q=$("orderSearch").value.trim().toLowerCase();
  const rows=snapshot.orders.filter(o=>[o.product,o.id,o.buyer,o.seller].some(x=>String(x).toLowerCase().includes(q))).map(o=>[
- "#"+o.id,date(o.created_at),longText(o.product+" × "+(o.quantity||1)),"#"+o.buyer,"#"+o.seller,money(o.amount),money(o.commission),money(o.amount-o.commission),label(({placed:"Placed",confirmed:"Confirmed",packed:"Packed",dispatched:"Dispatched",delivered:"Delivered",refunded:"Demo refunded"})[o.delivery_status]||"Placed","amber")
+ "#"+o.id,date(o.created_at),longText(o.product+" × "+(o.quantity||1)),"#"+o.buyer,"#"+o.seller,money(o.amount),money(o.delivery_fee),money(o.commission),money(o.amount-o.commission),label(deliveryStatusName(o)||"Placed","amber")
  ]);
- table("ownerOrders",["Order","Date (MU)","Product","Buyer ID","Seller ID","Original gross","Original commission","Original seller share","Delivery (demo)"],rows,"No matching demo orders.")
+ table("ownerOrders",["Order","Date (MU)","Product","Buyer ID","Seller ID","Original gross incl. delivery","Delivery fee","Original commission","Original seller share","Delivery (demo)"],rows,"No matching demo orders.")
 }
 const demoPaymentNames={simulated_success:"Successful demo",simulated_declined:"Declined demo",simulated_cancelled:"Cancelled demo"};
 const demoPayoutNames={requested:"Requested",simulated_completed:"Completed demo",rejected:"Rejected"};
@@ -296,7 +328,7 @@ async function calculateEstimate(){
 }
 async function refresh(){
  const session=ownerToken;const [overview,launch]=await Promise.all([api("overview"),api("launch")]);
- if(session!==ownerToken)return;snapshot=overview;launchSnapshot=launch;render();renderLaunch();if(!$("reconcile").hidden)await fetchTransfers();if(!$("finance").hidden)await loadOwnerFinance()
+ if(session!==ownerToken)return;snapshot=overview;launchSnapshot=launch;render();renderLaunch();if(!$("reconcile").hidden)await fetchTransfers();if(!$("finance").hidden)await loadOwnerFinance();if(!$("deliveries").hidden)await fetchDeliveries()
 }
 async function unlock(){
  await run(async()=>{
@@ -310,7 +342,7 @@ async function unlock(){
 function switchTab(id){
  for(const x of document.querySelectorAll(".manage-section"))x.hidden=x.id!==id;
  for(const b of document.querySelectorAll("[data-section]")){if(b.dataset.section===id)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current")}
- if(id==="reconcile")run(fetchTransfers);if(id==="finance")run(loadOwnerFinance);
+ if(id==="reconcile")run(fetchTransfers);if(id==="finance")run(loadOwnerFinance);if(id==="deliveries")run(fetchDeliveries);
 }
 async function csvExport(payments=false){
  await run(async()=>{
@@ -320,6 +352,9 @@ async function csvExport(payments=false){
  },"Demo transaction CSV prepared.")
 }
 document.addEventListener("DOMContentLoaded",async()=>{
+ $("refreshDeliveries").onclick=()=>run(fetchDeliveries,"Delivery dashboard refreshed.");
+ $("ownerDeliverySearch").oninput=renderDeliveryOrders;$("ownerDeliveryStatus").onchange=renderDeliveryOrders;$("ownerDeliveryMethod").onchange=renderDeliveryOrders;
+ $("ownerDeliveryRegion").onchange=updateDeliveryRateInput;$("deliveryRateForm").onsubmit=e=>{e.preventDefault();run(saveDeliveryRate)};
  VyroFinance.periodInput("ownerFinance");
  $("ownerFinancePeriod").onchange=()=>{VyroFinance.periodInput("ownerFinance");invalidateOwnerFinance()};
  $("ownerFinanceMonth").onchange=invalidateOwnerFinance;$("ownerFinanceSeller").oninput=invalidateOwnerFinance;
