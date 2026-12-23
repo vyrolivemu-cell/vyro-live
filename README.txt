@@ -1,3 +1,84 @@
+VYRO LIVE 27.0 — Professional Marketplace Edition
+23 December 2026 | PRIVATE TEST ONLY | Mauritius, MUR
+
+DEPLOY V27
+1. End any demo broadcast. Securely back up the existing demo database.
+   Keep the existing GitHub repository, Render service, persistent /data,
+   VYRO_DB and existing environment variables untouched. Never upload
+   passwords, keys, secrets or databases to GitHub.
+2. Extract this ZIP into a NEW folder named VYRO27. Upload all 16 root files
+   (not the enclosing folder) to the existing repository:
+   https://github.com/vyrolivemu-cell/vyro-live/upload/main
+   Commit to main: VYRO LIVE 27.0 upgrade.
+3. Wait for Render to finish deploying. Refresh both marketplace and owner:
+   https://vyro-live-2lvj.onrender.com/?v=27
+   https://vyro-live-2lvj.onrender.com/owner?v=27
+   On laptop press Ctrl+F5. Verify version 27.0, existing Database ID, demo
+   orders, balances and listings. Stop if records or ID unexpectedly differ.
+   No new environment variables or paid service are required.
+
+V27 CATALOGUE TEST SEQUENCE
+A. On laptop, sign in as approved seller. Studio > List a product.
+   Create a fictional Demo T-shirt, category Fashion, price Rs 750 and
+   stock 10. Provide a clear description and one main photo if available.
+   Upload only authorised or fictional test images. Test data only.
+B. In Studio inventory find this product. Open Gallery (0/4 or 1/4).
+   Select photo slot 2, upload another image and Save photo. Repeat in
+   slots 3 and 4 if desired. Main photo is managed in Edit listing.
+   Additional photos are individually compressed as JPEG by the browser;
+   max resulting image 225,000 bytes, original input up to 15 MB.
+   Existing main photos are preserved. Hidden/paused listings' photos
+   are not viewable via public preview image routes.
+C. Open Manage variations. Add two rows: M / Black, stock 4; L / White,
+   stock 6. Save and confirm total 10. A single size or colour is valid;
+   duplicate combinations are rejected, up to 40 total, all at the same
+   base listing price. Saving explicitly sets available stock across rows.
+   Existing option IDs persist for unchanged combinations; removed options
+   cannot be purchased. Renaming an option changes its identity. Use one
+   stock quantity instead removes the options, retaining total stock.
+D. On phone sign in as a separate demo customer; find Demo T-shirt via
+   search. Tap Choose options, tap gallery thumbnails, choose M / Black,
+   add to cart. Return to Explore and add L / White. Two separate lines,
+   each Rs 750. Choose home delivery to Port Louis (default Rs 100 per
+   seller) and verify Rs 1,600 total and Rs 75 product commission.
+   Or select collection (Rs 1,500; same commission). Simulate success only.
+   After checkout verify stock M / Black = 3 and L / White = 5, total 8.
+   Existing listing price, promo, delivery, commission and payment rules
+   continue to apply. Variant choice is recorded in the order product
+   display name, preserving the purchased option in orders, invoices,
+   delivery notes, transfers and reports, even after future stock edits.
+   Full-line demo refund behavior is unchanged; restocking is manual.
+E. Search by product, shop, description, category or option text. Filter
+   in-stock listings or min/max price, sort by newest/price/most-liked.
+   Marketplace now searches database-wide and displays 24 per page
+   (up to 501 pages in this preview). Search matches literal text;
+   in-stock is listing-wide, not a guarantee that each option is available.
+   Featured/saved/shop lists retain their existing size limits.
+   Share product from its detail view; links still require preview access.
+F. Existing bank-transfer quotes remain valid if the listing, price and
+   selected option/stock remain available. No stock is reserved. If a
+   selected option is removed or no longer available, matching is recorded
+   as a fictional exception with no order. New checkouts reject unavailable
+   options and check stock atomically, including multiple lines per seller.
+G. During live show, a featured product with variants opens option selection
+   before cart addition. Streaming implementation itself is unchanged.
+   Verify this on both devices during the next streaming rehearsal.
+H. Check old and new orders, dashboard totals and finance documents.
+   Existing simple products continue as before. All new schema additions
+   are local migration-tested, including previous pending demo transfers,
+   retries, commissions, delivery, concurrent stock, and restart persistence.
+
+PREVIEW LIMITS
+Four photos per product (main plus three extras), up to 40 options, same
+price per option. Max 25 cart lines. No actual payments, courier, customers,
+tax invoices or commercial launch. No production-grade load testing or
+security certification; upcoming commercial infrastructure/payment stages
+remain essential. Python API and UI mock-DOM tests passed locally.
+Actual browser/mobile gallery uploads, live media and device print preview
+must still be verified after deployment.
+
+HISTORICAL VERSION 26 NOTES (not current deployment instructions)
+---------------------------------------------------------------
 VYRO LIVE 26.0 — Demo delivery management
 22 December 2026 | PRIVATE TEST ONLY | Mauritius, MUR
 

@@ -1,4 +1,4 @@
-"""VYRO LIVE 26.0 — password-protected single-instance test service."""
+"""VYRO LIVE 27.0 — password-protected single-instance test service."""
 import csv, io, base64, hashlib, hmac, json, os, secrets, sqlite3, threading, time
 from contextlib import contextmanager
 from pathlib import Path
@@ -266,6 +266,18 @@ with db() as c:
       ("Flacq",15000),("Grand Port",17500),("Savanne",17500),
       ("Black River",15000),("Plaines Wilhems",10000),("Moka",12500)])
 
+    # V27: additive photos and variation stock. Existing products stay simple.
+    c.executescript("""
+    CREATE TABLE IF NOT EXISTS product_variants(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,pid INTEGER NOT NULL REFERENCES products(id),
+      size TEXT NOT NULL,colour TEXT NOT NULL,stock INTEGER NOT NULL CHECK(stock BETWEEN 0 AND 100000),
+      UNIQUE(pid,size,colour));
+    CREATE INDEX IF NOT EXISTS variants_pid ON product_variants(pid);
+    CREATE TABLE IF NOT EXISTS gallery_photos(
+      pid INTEGER NOT NULL REFERENCES products(id),slot INTEGER NOT NULL CHECK(slot BETWEEN 2 AND 4),
+      jpeg BLOB NOT NULL, PRIMARY KEY(pid,slot));
+    """)
+
 class Problem(Exception):
     def __init__(self, message, status=400):
         self.message, self.status = message, status
@@ -330,7 +342,8 @@ def public_shop(c, uid, seller):
     require(row,"Shop unavailable",404)
     return dict(row)
 
-def product_list(c, uid, only=None, ids=None, public=False, cat=None, saved=False, featured=False):
+def product_list(c, uid, only=None, ids=None, public=False, cat=None, saved=False, featured=False, catalogue=None):
+    if not c.in_transaction:c.execute("BEGIN")
     sql = """SELECT p.id,p.uid AS seller,p.name,p.price,p.stock,p.hidden,p.paused,p.revision,p.category,p.description,p.featured,
              COALESCE(pr.shop,'Seller '||p.uid) AS shop,COALESCE(pr.bio,'') AS bio,u.seller_reviewed AS seller_reviewed,
              ((p.hidden=0 AND p.paused=0 AND u.suspended=0 AND u.seller_status='approved') AND EXISTS(SELECT 1 FROM photos WHERE pid=p.id)) AS has_photo,
@@ -352,7 +365,28 @@ def product_list(c, uid, only=None, ids=None, public=False, cat=None, saved=Fals
         if not ids: return []
         sql+=" AND p.id IN ("+",".join("?" for _ in ids)+")"
         params.extend(ids)
-    return [dict(r) for r in c.execute(sql+" ORDER BY p.id DESC LIMIT 100",params)]
+    order="p.id DESC";limit=100;offset=0
+    if catalogue:
+        q=catalogue["q"];stock=catalogue["stock"];sort=catalogue["sort"];feed=catalogue["feed"]
+        if q:
+            sql+=" AND (instr(lower(p.name||' '||p.description||' '||p.category||' '||COALESCE(pr.shop,'')||' '||COALESCE(pr.bio,'')),lower(?))>0 OR EXISTS(SELECT 1 FROM product_variants v WHERE v.pid=p.id AND instr(lower(v.size||' '||v.colour),lower(?))>0))"
+            params.extend([q,q])
+        if stock: sql+=" AND p.stock>0"
+        if feed=="liked": sql+=" AND EXISTS(SELECT 1 FROM likes WHERE pid=p.id AND uid=?)";params.append(uid)
+        if feed=="following": sql+=" AND EXISTS(SELECT 1 FROM follows WHERE seller=p.uid AND uid=?)";params.append(uid)
+        if catalogue["minimum"] is not None:sql+=" AND p.price>=?";params.append(catalogue["minimum"])
+        if catalogue["maximum"] is not None:sql+=" AND p.price<=?";params.append(catalogue["maximum"])
+        order={"newest":"p.id DESC","price_asc":"p.price ASC,p.id DESC","price_desc":"p.price DESC,p.id DESC","popular":"likes DESC,p.id DESC"}[sort]
+        limit=25;offset=24*catalogue["page"]
+    rows=[dict(r) for r in c.execute(sql+" ORDER BY "+order+" LIMIT ? OFFSET ?",params+[limit,offset])]
+    if rows:
+        lookup={r["id"]:r for r in rows};marks=",".join("?" for _ in lookup)
+        for row in rows:row.update(variants=[],photo_slots=([1] if row["photo_exists"] else []))
+        for v in c.execute(f"SELECT id,pid,size,colour,stock FROM product_variants WHERE pid IN ({marks}) ORDER BY id",list(lookup)):
+            lookup[v["pid"]]["variants"].append({k:v[k] for k in ("id","size","colour","stock")})
+        for g in c.execute(f"SELECT pid,slot FROM gallery_photos WHERE pid IN ({marks}) ORDER BY slot",list(lookup)):
+            lookup[g["pid"]]["photo_slots"].append(g["slot"])
+    return rows
 
 def event_list(c, now, seller=None, event_id=None):
     sql="""SELECT e.id,e.seller,e.title,e.start_at,e.product,e.cancelled,
@@ -387,18 +421,35 @@ def cart_lines(items):
         require(isinstance(item,dict),"Invalid cart line")
         pid=item.get("id");qty=item.get("quantity");price=item.get("expected_price")
         require(type(pid)==int and 0<pid<=2**63-1 and type(qty)==int and 1<=qty<=99 and type(price)==int and 0<price<=100000000,"Invalid quantity or price")
-        require(pid not in ids,"Duplicate cart product")
-        ids.add(pid);lines.append((pid,qty,price))
-    return sorted(lines)
+        vid=item.get("variant_id")
+        require(vid is None or (type(vid)==int and 0<vid<=2**63-1),"Invalid variation")
+        require((pid,vid) not in ids,"Duplicate cart product / variation")
+        ids.add((pid,vid));lines.append((pid,qty,price) if vid is None else (pid,qty,price,vid))
+    return sorted(lines,key=lambda x:(x[0],x[3] if len(x)==4 else 0))
+
+def variant_label(v):
+    return " / ".join(x for x in (v["size"],v["colour"]) if x)
+
+def select_variant(c,p,vid,qty):
+    variants=c.execute("SELECT id,size,colour,stock FROM product_variants WHERE pid=?",(p["id"],)).fetchall()
+    if variants:
+        v=next((v for v in variants if v["id"]==vid),None)
+        require(v,"Choose an available size / colour for "+p["name"]+".",409)
+        require(v["stock"]>=qty,"Insufficient stock for "+p["name"]+" ("+variant_label(v)+").",409)
+        p=dict(p);p.update(variant_id=v["id"],variant_label=variant_label(v))
+    else:
+        require(vid is None,"This variation is no longer available. Remove it from the cart.",409)
+        require(p["stock"]>=qty,"Insufficient stock for "+p["name"]+". Refresh your cart.",409)
+    return p
 
 def validate_cart(c,uid,lines):
     verified=[]
-    for pid,qty,price in lines:
+    for line in lines:
+        pid,qty,price=line[:3];vid=line[3] if len(line)==4 else None
         p=c.execute("SELECT p.* FROM products p JOIN users u ON p.uid=u.id WHERE p.id=? AND p.hidden=0 AND p.paused=0 AND u.suspended=0 AND u.seller_status='approved'",(pid,)).fetchone()
         require(p and p["uid"]!=uid,"A cart product is unavailable or belongs to you.",409)
         require(p["price"]==price,"A price changed. Refresh your cart and review before buying.",409)
-        require(p["stock"]>=qty,"Insufficient stock for "+p["name"]+". Refresh your cart.",409)
-        verified.append((p,qty))
+        verified.append((select_variant(c,p,vid,qty),qty))
     return verified
 
 def apply_promo(c,verified,code,now):
@@ -789,7 +840,7 @@ def attach_delivery(c,verified,method,region):
             p["delivery_fee"]=fee*p["price"]*qty//subtotal
             allocated+=p["delivery_fee"]
         # Largest fractional remainders win ties by listing id.
-        order=sorted(rows,key=lambda line:(-(fee*line[0]["price"]*line[1]%subtotal),line[0]["id"]))
+        order=sorted(rows,key=lambda line:(-(fee*line[0]["price"]*line[1]%subtotal),line[0]["id"],line[0].get("variant_id",0)))
         for p,_ in order[:fee-allocated]:p["delivery_fee"]+=1
     return values
 
@@ -818,9 +869,12 @@ def record_demo_sale(c, uid, key, verified, recipient, address, area, now, ref):
     result={"ok":True,"checkout":checkout_id,"payment_ref":ref,"payment_status":"simulated_success","orders":[],"amount":0,"commission":0}
     for p,qty in verified:
         merchandise=p["price"]*qty; amount=merchandise+line_delivery(p); commission=(merchandise*5+50)//100
+        if isinstance(p,dict) and p.get("variant_id"):
+            require(c.execute("UPDATE product_variants SET stock=stock-? WHERE id=? AND pid=? AND stock>=?",(qty,p["variant_id"],p["id"],qty)).rowcount,"Variation stock changed",409)
         c.execute("UPDATE products SET stock=stock-?,revision=revision+1 WHERE id=?",(qty,p["id"]))
+        sale_name=p["name"]+(" · "+p["variant_label"] if isinstance(p,dict) and p.get("variant_id") else "")
         oid=c.execute("""INSERT INTO orders(buyer,seller,product,amount,commission,created_at,quantity,unit_price,checkout_id,demo_recipient,demo_address,demo_area,demo_payment_ref)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",(uid,p["uid"],p["name"],amount,commission,now,qty,p["price"],checkout_id,recipient,address,area,ref)).lastrowid
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",(uid,p["uid"],sale_name,amount,commission,now,qty,p["price"],checkout_id,recipient,address,area,ref)).lastrowid
         if isinstance(p,dict) and p.get("delivery_method"):
             c.execute("UPDATE orders SET delivery_method=?,delivery_region=?,delivery_fee=? WHERE id=?",
                       (p["delivery_method"],p["delivery_region"],p["delivery_fee"],oid))
@@ -906,6 +960,12 @@ def import_demo_statement(c,rows,now):
                     for item in json.loads(t["lines"]):
                         p=c.execute("SELECT p.* FROM products p JOIN users u ON p.uid=u.id WHERE p.id=? AND p.hidden=0 AND p.paused=0 AND u.suspended=0 AND u.seller_status='approved'",(item["id"],)).fetchone()
                         if not p or p["uid"]!=item["seller"] or p["uid"]==t["buyer"] or p["name"]!=item["name"] or p["price"]!=item.get("original_unit_price",item["price"]) or p["stock"]<item["quantity"]:
+                            outcome="listing_changed";break
+                        try:
+                            p=select_variant(c,p,item.get("variant_id"),item["quantity"])
+                            if item.get("variant_id") and p["variant_label"]!=item.get("variant_label"):
+                                outcome="listing_changed";break
+                        except Problem:
                             outcome="listing_changed";break
                         # A valid transfer quote locks its discount until its existing 24-hour expiry.
                         # Listing price, ownership, availability and stock still must match.
@@ -1169,6 +1229,23 @@ def route(path, post, d, session, device="Browser"):
             close_moderated_rooms(user=user["id"])
             return {"ok":True}
         if path=="/api/products" and not post: return product_list(c,uid)
+        if path=="/api/catalogue/search" and post:
+            q=clean(d.get("q",""),120,0);cat=d.get("category") or None
+            if cat is not None:category(cat)
+            sort=d.get("sort","newest");feed=d.get("feed","all");stock=d.get("stock",False);page=d.get("page",0)
+            require(sort in ("newest","price_asc","price_desc","popular") and feed in ("all","liked","following") and type(stock)==bool and type(page)==int and 0<=page<=500,"Invalid catalogue filter")
+            lo=d.get("minimum");hi=d.get("maximum")
+            require(all(x is None or type(x)==int and 0<=x<=100000000 for x in (lo,hi)) and (lo is None or hi is None or lo<=hi),"Invalid price range")
+            results=product_list(c,uid,cat=cat,catalogue=dict(q=q,sort=sort,feed=feed,stock=stock,page=page,minimum=lo,maximum=hi))
+            return {"items":results[:24],"page":page,"has_more":len(results)>24 and page<500}
+        if path.startswith("/api/gallery/") and not post:
+            parts=path.split("/")
+            require(len(parts)==5 and all(x.isdecimal() and len(x)<=18 for x in parts[-2:]),"Photo unavailable",404)
+            pid,slot=map(int,parts[-2:])
+            require(2<=slot<=4,"Photo unavailable",404)
+            img=c.execute("SELECT g.jpeg FROM gallery_photos g JOIN products p ON p.id=g.pid JOIN users u ON u.id=p.uid WHERE g.pid=? AND g.slot=? AND p.hidden=0 AND p.paused=0 AND u.suspended=0 AND u.seller_status='approved'",(pid,slot)).fetchone()
+            require(img,"Photo unavailable",404)
+            return ("image/jpeg",img["jpeg"])
         if path=="/api/growth" and not post:
             return {"products":product_list(c,uid,featured=True)[:12],
                     "shops":[public_shop(c,uid,r["id"]) for r in c.execute("SELECT id FROM users WHERE featured=1 AND suspended=0 AND seller_status='approved' ORDER BY id DESC LIMIT 12")],
@@ -1421,6 +1498,44 @@ def route(path, post, d, session, device="Browser"):
                 ON CONFLICT(order_id) DO UPDATE SET rating=excluded.rating,comment=excluded.comment,updated_at=excluded.updated_at""",
                 (oid,order["seller"],rating,comment,now,now))
             return {"ok":True}
+        if path in ("/api/product/variants","/api/product/gallery") and post:
+            pid=d.get("id");rev=d.get("revision")
+            require(type(pid)==int and type(rev)==int,"Invalid listing")
+            c.execute("BEGIN IMMEDIATE");active_session(c,uid,session);approved_seller(c,uid)
+            p=c.execute("SELECT * FROM products WHERE id=? AND uid=?",(pid,uid)).fetchone()
+            require(p,"Your listing was not found",404)
+            require(p["revision"]==rev,"Inventory changed. Refresh Studio and reopen this listing.",409)
+            if path.endswith("/gallery"):
+                slot=d.get("slot");mode=d.get("mode")
+                require(type(slot)==int and 2<=slot<=4 and mode in ("replace","remove"),"Choose a gallery slot")
+                if mode=="remove":c.execute("DELETE FROM gallery_photos WHERE pid=? AND slot=?",(pid,slot))
+                else:
+                    raw=decode_photo(d.get("photo"))
+                    c.execute("INSERT INTO gallery_photos(pid,slot,jpeg) VALUES(?,?,?) ON CONFLICT(pid,slot) DO UPDATE SET jpeg=excluded.jpeg",(pid,slot,raw))
+                c.execute("UPDATE products SET revision=revision+1 WHERE id=?",(pid,))
+                return {"ok":True,"revision":rev+1}
+            items=d.get("variants")
+            require(isinstance(items,list) and len(items)<=40,"Use up to 40 size / colour variations")
+            existing=c.execute("SELECT * FROM product_variants WHERE pid=?",(pid,)).fetchall()
+            old={(r["size"].casefold(),r["colour"].casefold()):r for r in existing}
+            rows=[];keys=set()
+            for v in items:
+                require(isinstance(v,dict),"Invalid variation")
+                size=clean(v.get("size",""),32,0);colour=clean(v.get("colour",""),32,0);stock=v.get("stock")
+                require((size or colour) and all(x.isprintable() for x in size+colour) and type(stock)==int and 0<=stock<=100000,"Specify a size or colour and valid stock")
+                k=(size.casefold(),colour.casefold());require(k not in keys,"Duplicate size / colour combination")
+                keys.add(k);rows.append((k,size,colour,stock))
+            total=sum(r[3] for r in rows) if rows else p["stock"]
+            require(total<=100000,"Total stock must not exceed 100,000.")
+            for k,v in old.items():
+                if k not in keys:c.execute("DELETE FROM product_variants WHERE id=?",(v["id"],))
+            for k,size,colour,stock in rows:
+                if k in old:
+                    # Retain id and exact option labels for unchanged combinations.
+                    c.execute("UPDATE product_variants SET stock=? WHERE id=?",(stock,old[k]["id"]))
+                else:c.execute("INSERT INTO product_variants(pid,size,colour,stock) VALUES(?,?,?,?)",(pid,size,colour,stock))
+            c.execute("UPDATE products SET stock=?,revision=revision+1 WHERE id=?",(total,pid))
+            return {"ok":True,"revision":rev+1,"stock":total}
         if path=="/api/product/stock" and post:
             pid=d.get("id"); rev=d.get("revision"); stock=d.get("stock")
             require(type(pid)==int and type(rev)==int and type(stock)==int and 0<=stock<=100000,"Enter valid stock")
@@ -1430,6 +1545,7 @@ def route(path, post, d, session, device="Browser"):
             product=c.execute("SELECT revision FROM products WHERE id=? AND uid=?",(pid,uid)).fetchone()
             require(product,"Your listing was not found",404)
             require(product["revision"]==rev,"Stock changed. Refresh inventory before editing.",409)
+            require(not c.execute("SELECT 1 FROM product_variants WHERE pid=?",(pid,)).fetchone(),"Update stock by size / colour in Manage variations.",409)
             c.execute("UPDATE products SET stock=?,revision=revision+1 WHERE id=?",(stock,pid))
             return {"ok":True}
         if path=="/api/cart-products" and post:
@@ -1457,6 +1573,8 @@ def route(path, post, d, session, device="Browser"):
             p=c.execute("SELECT * FROM products WHERE id=? AND uid=?",(pid,uid)).fetchone()
             require(p,"Your listing was not found",404)
             require(p["revision"]==rev,"This listing changed. Refresh Studio and try again.",409)
+            if c.execute("SELECT 1 FROM product_variants WHERE pid=?",(pid,)).fetchone():
+                require(stock==p["stock"],"Update variation stock in Manage variations.",409)
             cat=category(d.get("category",p["category"])); desc=clean(d.get("description",p["description"]),1000,0)
             mode=d.get("photo_mode","keep")
             require(mode in ("keep","remove","replace"),"Invalid photo action")
@@ -1492,6 +1610,7 @@ def route(path, post, d, session, device="Browser"):
             require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0",(uid,)).fetchone(),"Account unavailable",403)
             p=c.execute("SELECT p.* FROM products p JOIN users u ON p.uid=u.id WHERE p.id=? AND p.hidden=0 AND p.paused=0 AND u.suspended=0 AND u.seller_status='approved'",(d.get("id"),)).fetchone()
             require(p and p["stock"]>0 and p["uid"]!=uid,"Unavailable or your own product")
+            require(not c.execute("SELECT 1 FROM product_variants WHERE pid=?",(p["id"],)).fetchone(),"Choose a variation using the cart.",409)
             require(d.get("expected_price",p["price"])==p["price"],"Price changed. Refresh the marketplace before purchasing.",409)
             c.execute("UPDATE products SET stock=stock-1,revision=revision+1 WHERE id=?",(p["id"],))
             commission=(p["price"]*5+50)//100
@@ -1543,6 +1662,7 @@ def route(path, post, d, session, device="Browser"):
                 require(c.execute("SELECT COUNT(*) FROM demo_transfers WHERE buyer=? AND status='pending' AND expires_at>?",(uid,now)).fetchone()[0]<10,"Cancel an outstanding demo transfer before creating another.",409)
                 transfer_ref="BT-D-"+secrets.token_hex(10).upper()
                 snapshots=[{"id":p["id"],"seller":p["uid"],"name":p["name"],"quantity":qty,"price":p["price"],
+                            **({"variant_id":p["variant_id"],"variant_label":p["variant_label"]} if isinstance(p,dict) and p.get("variant_id") else {}),
                             **({"promo_code":p["promo_code"],"original_unit_price":p["original_unit_price"]} if isinstance(p,dict) and p.get("promo_code") else {}),
                             **({"delivery_method":p["delivery_method"],"delivery_region":p["delivery_region"],"delivery_fee":p["delivery_fee"]} if isinstance(p,dict) and p.get("delivery_method") else {})} for p,qty in verified]
                 c.execute("INSERT INTO demo_transfers(ref,buyer,request_key,amount,lines,recipient,address,area,status,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,'pending',?,?)",
@@ -1597,9 +1717,6 @@ def route(path, post, d, session, device="Browser"):
                 FROM orders o LEFT JOIN profiles pr ON pr.uid=o.seller
                 LEFT JOIN reviews r ON r.order_id=o.id AND o.buyer=?
                 WHERE o.buyer=? OR o.seller=? ORDER BY o.id DESC""",(uid,uid,uid,uid))]
-            for row in rows:
-                row["history"]=[dict(r) for r in c.execute("SELECT status,created_at FROM order_events WHERE order_id=? ORDER BY id",(row["id"],))]
-                row["case"]=case_for_order(c,row["id"])
             return rows
         if path=="/api/order/case" and post:
             oid=d.get("id"); kind=d.get("kind"); reason=d.get("reason")
@@ -2072,5 +2189,5 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(500,{"error":"Server error. Try again."})
 if __name__=="__main__":
     port=int(os.environ.get("PORT","8000"))
-    print(f"VYRO LIVE 26.0 private test listening on {port}",flush=True)
+    print(f"VYRO LIVE 27.0 private test listening on {port}",flush=True)
     ThreadingHTTPServer(("0.0.0.0",port),Handler).serve_forever()

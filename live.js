@@ -91,7 +91,7 @@ async function listLive(sharedId=null){if(!me){$("liveRooms").replaceChildren(em
  const list=await liveApi("list");if(sharedId){const match=list.find(r=>r.id===sharedId);if(!match){notice("Shared broadcast has ended or is unavailable.",true)}else{list.splice(list.indexOf(match),1);list.unshift(match);notice("Shared broadcast ready. Tap Watch live to join.")}}$("liveRooms").replaceChildren(...list.map(renderRoom));$("liveEmpty").hidden=list.length>0||room!==null;
 }
 function updateLiveProduct(){
- const p=featuredSnapshot;const signature=JSON.stringify([room,host,p?.id,p?.name,p?.price,p?.stock,p?.has_photo,p?.description]);
+ const p=featuredSnapshot;const signature=JSON.stringify([room,host,p?.id,p?.name,p?.price,p?.stock,p?.has_photo,p?.description,p?.variants,p?.photo_slots]);
  if(signature===productSignature)return;productSignature=signature;
  const target=$("liveProduct");target.replaceChildren();
  if(p){
@@ -101,7 +101,7 @@ function updateLiveProduct(){
  if(p.description)info.append(node("p","live-description",p.description));
  product.append(info);target.append(product)
  }else if(room){target.append(node("p","muted","Featured product is unavailable."))}
- $("liveBuy").hidden=host||!room||!p||!p.stock;
+ $("liveBuy").hidden=host||!room||!p||!p.stock;$("liveBuy").textContent=p?.variants?.length?"Choose options":"Add to cart";
 }
 function updateCatalog(catalog){
  const select=$("liveCatalog"),signature=JSON.stringify(catalog);

@@ -39,7 +39,7 @@ const VyroFinance=(()=>{
  function requestPrint(r){
    print(r.status==="matched"?"Demo transfer receipt":"Demo transfer request",r.ref+" · "+(states[r.status]||r.status)+" · "+new Date(r.created_at*1000).toLocaleString("en-MU",{timeZone:"Indian/Mauritius"}),[
      make("p","No real bank transfer. Do not send money."),
-     tbl(["Product","Quantity","Unit price","Delivery fee","Total"],r.items.map(i=>[i.name,i.quantity,money(i.price),money(i.delivery_fee),money(i.price*i.quantity+(i.delivery_fee||0))])),
+     tbl(["Product","Quantity","Unit price","Delivery fee","Total"],r.items.map(i=>[i.name+(i.variant_label?" · "+i.variant_label:""),i.quantity,money(i.price),money(i.delivery_fee),money(i.price*i.quantity+(i.delivery_fee||0))])),
      make("h2","Total: "+money(r.amount)),make("p",r.payment_ref?"Demo payment: "+r.payment_ref+" · Demo order(s): "+(r.orders||[]).join(", ")+" · Demo refunds: "+money(r.refunded):"No order created until an exact fictional credit is matched.")
    ])
  }
