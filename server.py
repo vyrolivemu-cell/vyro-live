@@ -1,4 +1,4 @@
-"""VYRO LIVE 27.0 — password-protected single-instance test service."""
+"""VYRO LIVE 28.0 — password-protected single-instance test service."""
 import csv, io, base64, hashlib, hmac, json, os, secrets, sqlite3, threading, time
 from contextlib import contextmanager
 from pathlib import Path
@@ -592,7 +592,7 @@ def room_stats(r):
     return {"viewers":len(r["members"]),"limit":r["limit"],"quality":r["quality"],
             "connected":sum(m.get("state")=="connected" for m in r["members"].values()),
             "reconnecting":sum(m.get("state")=="reconnecting" for m in r["members"].values()),
-            "peak":r["peak"],"rejoins":r["rejoins"],
+            "peak":r["peak"],"rejoins":r["rejoins"],"cheers":len(r["cheers"]),"chat_sent":r["message_id"],
             "uptime":max(0,int(now-r["started"])), "host_age":max(0,int(now-r["seen"]))}
 
 def total_viewers():
@@ -647,7 +647,7 @@ def live(path, post, d, uid):
                 if r["owner"]==uid: del rooms[k]
             require(len(rooms)<20,"Preview broadcast limit reached")
             k=secrets.token_urlsafe(12)
-            rooms[k]={"owner":uid,"title":title,"product":product,"shop":shop,"seen":now,"members":{},"messages":[],"hostqueue":[],"chat_paused":False,"message_id":0,"limit":limit,"quality":quality,"started":now,"peak":0,"rejoins":0}
+            rooms[k]={"owner":uid,"title":title,"product":product,"shop":shop,"seen":now,"members":{},"messages":[],"hostqueue":[],"chat_paused":False,"message_id":0,"limit":limit,"quality":quality,"started":now,"peak":0,"rejoins":0,"cheers":set(),"pinned_message":None,"slow_chat":False,"chat_times":{},"promo":None}
             return {"id":k,"limit":limit,"quality":quality}
         require(post,"Method not allowed",405)
         k=d.get("room"); r=rooms.get(k)
@@ -709,13 +709,20 @@ def live(path, post, d, uid):
                 catalog=[dict(p) for p in c.execute(
                     "SELECT id,name,price,stock FROM products WHERE uid=? AND hidden=0 AND paused=0 AND stock>0 ORDER BY id DESC LIMIT 100",
                     (uid,))] if is_host else []
+                active_promos=[dict(p) for p in c.execute(
+                    "SELECT code,percent,expires_at FROM demo_promos WHERE seller=? AND active=1 AND expires_at>? ORDER BY expires_at LIMIT 20",
+                    (r["owner"],int(time.time())))]
+            promo=next((p for p in active_promos if p["code"]==r["promo"]),None)
+            if not promo: r["promo"]=None
+            pinned=next((m for m in r["messages"] if m["id"]==r["pinned_message"]),None)
+            if not pinned: r["pinned_message"]=None
             # Reported connection state is a client indicator, not proof of media playback.
             if not is_host and d.get("state") in ("connecting","connected","reconnecting"):
                 member["state"]=d["state"]
             answer={"peers":list(r["members"]) if is_host else [],"events":events,
-                    "product":r["product"],"chatPaused":r["chat_paused"],**room_stats(r)}
+                    "product":r["product"],"chatPaused":r["chat_paused"],"slowChat":r["slow_chat"],"cheered":uid in r["cheers"],**room_stats(r)}
             known=d.get("known")
-            snapshot={"messages":r["messages"][-50:],"featuredProduct":featured[0] if featured else None,"catalog":catalog}
+            snapshot={"messages":r["messages"][-50:],"featuredProduct":featured[0] if featured else None,"catalog":catalog,"pinnedMessage":pinned,"livePromo":promo,"promoOptions":active_promos if is_host else []}
             if isinstance(known,dict):
                 answer["revisions"]={}
                 for name,value in snapshot.items(): delta_field(answer,known,name,value)
@@ -730,6 +737,32 @@ def live(path, post, d, uid):
                     (product,uid)).fetchone(),"Choose an available product from your own shop")
             r["product"]=product
             return {"ok":True}
+        if path=="cheer":
+            require(not is_host,"Only viewers can cheer",403)
+            require(uid in r["cheers"] or len(r["cheers"])<1000,"Preview reaction limit reached",429)
+            r["cheers"].add(uid)
+            return {"cheers":len(r["cheers"]),"cheered":True}
+        if path=="promo":
+            require(is_host,"Only the seller can announce a discount",403)
+            code=d.get("code")
+            if code is not None:
+                code=promo_code(code)
+                with db() as c:
+                    require(c.execute("SELECT 1 FROM demo_promos WHERE seller=? AND code=? AND active=1 AND expires_at>?",
+                        (uid,code,int(time.time()))).fetchone(),"Choose an active demo code from your own shop",400)
+            r["promo"]=code
+            return {"ok":True}
+        if path=="chat-pin":
+            require(is_host,"Only the seller can pin chat messages",403)
+            mid=d.get("id")
+            require(mid is None or (type(mid)==int and any(m["id"]==mid for m in r["messages"])),"Choose a current message")
+            r["pinned_message"]=mid
+            return {"ok":True}
+        if path=="chat-slow":
+            require(is_host,"Only the seller can moderate chat",403)
+            require(type(d.get("slow"))==bool,"Invalid chat setting")
+            r["slow_chat"]=d["slow"]
+            return {"ok":True}
         if path=="chat-pause":
             require(is_host,"Only the seller can moderate chat",403)
             require(type(d.get("paused"))==bool,"Invalid chat setting")
@@ -740,6 +773,7 @@ def live(path, post, d, uid):
             mid=d.get("id")
             require(type(mid)==int,"Invalid message")
             r["messages"]=[m for m in r["messages"] if m["id"]!=mid]
+            if r["pinned_message"]==mid: r["pinned_message"]=None
             return {"ok":True}
         if path=="signal":
             m=r["members"].get(d.get("peer"))
@@ -754,9 +788,17 @@ def live(path, post, d, uid):
         if path=="chat":
             require(is_host or not r["chat_paused"],"The seller has paused viewer chat",403)
             message=clean(d.get("text"),300)
+            # Optional five-second viewer slow mode.
+            # Key by account, not peer, so a reconnect doesn't bypass the limit.
+            if not is_host and r["slow_chat"]:
+                r["chat_times"]={u:t for u,t in r["chat_times"].items() if now-t<5}
+                require(now-r["chat_times"].get(uid,-1000)>=5,"Please wait before sending another comment",429)
+                require(uid in r["chat_times"] or len(r["chat_times"])<256,"Chat is busy. Try again.",429)
+                r["chat_times"][uid]=now
             r["message_id"]+=1
             r["messages"].append({"id":r["message_id"],"user":r["shop"] if is_host else f"Viewer {uid}","text":message})
             r["messages"]=r["messages"][-50:]
+            if not any(m["id"]==r["pinned_message"] for m in r["messages"]): r["pinned_message"]=None
             return {"ok":True}
         raise Problem("Unknown live action",404)
 
@@ -1717,6 +1759,10 @@ def route(path, post, d, session, device="Browser"):
                 FROM orders o LEFT JOIN profiles pr ON pr.uid=o.seller
                 LEFT JOIN reviews r ON r.order_id=o.id AND o.buyer=?
                 WHERE o.buyer=? OR o.seller=? ORDER BY o.id DESC""",(uid,uid,uid,uid))]
+            # Restore V26 order detail fields accidentally omitted by V27.
+            for row in rows:
+                row["history"]=[dict(r) for r in c.execute("SELECT status,created_at FROM order_events WHERE order_id=? ORDER BY id",(row["id"],))]
+                row["case"]=case_for_order(c,row["id"])
             return rows
         if path=="/api/order/case" and post:
             oid=d.get("id"); kind=d.get("kind"); reason=d.get("reason")
@@ -2189,5 +2235,5 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(500,{"error":"Server error. Try again."})
 if __name__=="__main__":
     port=int(os.environ.get("PORT","8000"))
-    print(f"VYRO LIVE 27.0 private test listening on {port}",flush=True)
+    print(f"VYRO LIVE 28.0 private test listening on {port}",flush=True)
     ThreadingHTTPServer(("0.0.0.0",port),Handler).serve_forever()

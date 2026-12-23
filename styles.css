@@ -123,3 +123,25 @@
 .variant-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:16px 0}.gallery-slot{border:1px solid var(--line);border-radius:12px;padding:8px;min-width:0}.gallery-slot .product-media{aspect-ratio:1;max-height:110px;margin-top:6px}.gallery-slot .product-media img{object-fit:contain!important}
 #gallerySlots{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:12px 0}
 @media(max-width:640px){.catalogue-controls{grid-template-columns:repeat(2,minmax(0,1fr))}.catalogue-controls label:first-child{grid-column:1/-1}.variant-row{grid-template-columns:1fr 1fr}.variant-row button{justify-self:end}.gallery-slot .product-media{max-height:74px}.gallery-slot{font-size:.8rem}}
+
+/* V28 — live studio, private rehearsal and audience engagement */
+.studio-preflight,.live-tool-panel{padding:14px;border:1px solid var(--line);border-radius:14px;background:var(--bg);display:grid;gap:10px;margin:10px 0}
+.studio-preflight video{width:100%;max-height:300px;aspect-ratio:16/10;object-fit:contain;background:#080810;border-radius:10px}
+.studio-preflight .muted,.live-tool-panel .muted{margin:0}
+.live-tool-actions,.live-chat-actions{display:flex;gap:8px;flex-wrap:wrap}
+.live-tool-actions button{flex:1;min-height:44px}
+.live-tool-panel label{margin:0}
+.live-engagement{display:flex;gap:8px;align-items:center;flex-wrap:wrap;border:1px solid var(--line);border-radius:12px;padding:12px}
+.live-engagement>div{flex-basis:100%}.live-engagement button{flex:1;min-height:44px}
+#cheerLive[aria-pressed=true]{color:#f7b0d7;border-color:#b67b9b}
+.live-clock{font-variant-numeric:tabular-nums;color:#eee}
+.live-promo-banner{display:grid;gap:6px;padding:15px;background:linear-gradient(125deg,#392757,#272239);border:1px solid #8c70cb;border-radius:14px}
+.live-promo-label{font-size:11px;letter-spacing:1px;font-weight:800;color:#d2baff}
+.live-promo-banner strong{font-size:19px}.live-promo-banner code{font-size:17px;overflow-wrap:anywhere;font-weight:700;color:#fff}
+.live-promo-banner button{min-height:44px}
+.live-pin-message{border:1px solid #70549f;border-left:3px solid var(--accent);border-radius:10px;background:#302643;padding:10px;display:grid;gap:5px;overflow-wrap:anywhere}
+.live-pin-message button{justify-self:start}.live-pin-message p{white-space:pre-wrap}
+.live-message-actions{display:flex;flex-wrap:wrap;gap:3px;align-items:start;justify-content:flex-end;max-width:108px}
+.live-message-actions button{padding:6px 9px}#slowLiveChat[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
+@media(max-width:520px){.live-chat-actions{width:100%}.live-chat-actions button{flex:1}.live-tool-panel{margin:0}.video-title{flex-wrap:wrap}.studio-preflight video{aspect-ratio:4/3}}
+#micTestPanel{display:grid;gap:4px}#micTestPanel label{margin:0}#micTestLevel{width:100%;height:18px;accent-color:var(--green)}

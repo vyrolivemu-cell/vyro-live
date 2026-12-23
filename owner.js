@@ -186,8 +186,8 @@ function renderListings(){
 function renderBroadcasts(){
  if(!snapshot)return;
  const modes={saver:"Data saver",balanced:"Balanced",hd:"HD test"};
- const rows=snapshot.broadcasts.map(r=>[longText(r.title),longText(r.shop),"#"+r.product,number(r.viewers)+" / "+number(r.limit||4),number(r.connected),number(r.reconnecting),number(r.peak),number(r.rejoins),modes[r.quality]||"Balanced",Math.floor((r.uptime||0)/60)+"m "+((r.uptime||0)%60)+"s",label((r.host_age||0)>15?"Host poll delayed":"LIVE",(r.host_age||0)>15?"amber":"green"),action("End live",true,()=>moderation("broadcast",{id:r.id},"End this test broadcast for the host and connected viewers?","Broadcast ended."))]);
- table("ownerBroadcasts",["Broadcast","Seller","Product ID","Joined / cap","Reported connected","Reconnecting","Peak","Rejoins","Preset","Uptime","Status","Action"],rows,"No active broadcasts.")
+ const rows=snapshot.broadcasts.map(r=>[longText(r.title),longText(r.shop),"#"+r.product,number(r.viewers)+" / "+number(r.limit||4),number(r.connected),number(r.reconnecting),number(r.peak),number(r.rejoins),number(r.cheers||0),number(r.chat_sent||0),modes[r.quality]||"Balanced",Math.floor((r.uptime||0)/60)+"m "+((r.uptime||0)%60)+"s",label((r.host_age||0)>15?"Host poll delayed":"LIVE",(r.host_age||0)>15?"amber":"green"),action("End live",true,()=>moderation("broadcast",{id:r.id},"End this test broadcast for the host and connected viewers?","Broadcast ended."))]);
+ table("ownerBroadcasts",["Broadcast","Seller","Product ID","Joined / cap","Reported connected","Reconnecting","Peak","Rejoins","Cheers","Comments sent","Preset","Uptime","Status","Action"],rows,"No active broadcasts.")
 }
 function renderReviews(){
  if(!snapshot)return;

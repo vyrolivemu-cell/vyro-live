@@ -1,3 +1,109 @@
+VYRO LIVE 28.0 — Professional Live Streaming Edition
+23 December 2026 | PRIVATE TEST ONLY | Mauritius, MUR
+
+DEPLOY V28
+1. End active broadcasts and securely back up the existing test database.
+   Preserve the existing Render service, persistent disk, VYRO_DB and
+   environment variables (including preview, owner and Cloudflare credentials).
+   Do not upload a database, key or password to GitHub.
+2. Extract this ZIP into a new VYRO28 folder. Upload the 16 root files
+   (not the enclosing folder) to the existing repository:
+   https://github.com/vyrolivemu-cell/vyro-live/upload/main
+   Commit message: VYRO LIVE 28.0 upgrade.
+3. Wait for Render deployment to finish, then refresh:
+   https://vyro-live-2lvj.onrender.com/?v=28
+   https://vyro-live-2lvj.onrender.com/owner?v=28
+   On laptop press Ctrl+F5. Both should show 28.0. Compare the Database ID,
+   existing orders, balances and stock before testing. Stop if they differ.
+   No new environment variables, external streaming service or schema change
+   are required by this package. Existing relay configuration is retained.
+
+WHAT'S NEW
+- Studio camera rehearsal: front/laptop or rear-facing camera preference,
+  requested capture presets, private muted video preview, detected camera
+  resolution/frame rate (when reported) and microphone activity meter (if
+  supported). The meter is local, not recorded or transmitted. The seller
+  must explicitly press Go live after a successful camera and mic test.
+  Stop test, change camera/quality/limit, or leave Studio releases the test
+  tracks. Starting reuses the tested media, avoiding a second capture prompt.
+  Rear-facing is a preference, not a guaranteed lens selection. Browser and
+  hardware decide actual quality; the meter is not a sound-quality test.
+- Broadcast duration, current/peak viewer counts, combined measured outbound
+  video bitrate and highest measured round-trip delay (browser-dependent).
+  Viewer playback stats, camera/mic toggles, mute/play and bounded reconnect
+  remain. Host media disconnection is indicated; end and restart if needed.
+- Existing live product switching and variant-aware buy/cart remain.
+- Live demo coupon announcement: choose an existing active shop code from
+  Grow your shop, announce it during the broadcast, clear it when desired.
+  Only the host may announce/clear a code; other shops' codes are rejected.
+  Viewer sees the announced percentage, explicit code and Mauritius expiry,
+  and may copy the code if their browser allows clipboard writes. A disabled
+  or expired code disappears on successful polling. Announcement does NOT
+  auto-apply a code or change price. The buyer must enter and apply the code
+  in Cart; existing checkout validation, 5% commission and delivery remain.
+- One cheer per signed-in viewer account per broadcast (idempotent across
+  reconnects, capped at 1,000 accounts per room for this private preview).
+  Host may pin/unpin a current chat message, remove comments, pause viewer
+  chat or enable optional 5-second slow mode per account across reconnects.
+  Pin automatically clears if removed or evicted from the latest 50 messages.
+- Restores order status history and support-case details accidentally omitted
+  from the V27 order response. No existing orders or refunds are rewritten.
+- Owner Broadcasts panel shows live cheering-account count and total sent
+  comments (including later removed comments), in addition to existing stats.
+  Engagement, pins, featured offer and chat are ephemeral in-memory show
+  state, not persisted analytics. They reset at the end/restart/deploy.
+
+FIRST DEVICE TEST (private fictional data only)
+1. Laptop seller: Studio > Go live. Enter "VYRO LIVE Fashion Test", select
+   Demo T-shirt or another stocked listing, limit 2 for first test, Balanced,
+   front/laptop camera. Test camera & mic; allow permissions if prompted.
+   Check picture and speak to check meter; no broadcast is listed yet.
+   Stop test and test again if needed. Press Go live only when ready.
+2. Phone customer (separate signed-in account): Live > Watch live.
+   Check picture, tap Unmute sound, verify spoken audio. Send a chat message.
+   Seller pins the message; phone confirms. Tap Cheer once; seller sees 1.
+   Seller can switch pinned product and phone can choose options.
+3. Seller: announce an existing active demo coupon (create one beforehand
+   under Grow your shop if none are active). Phone checks code, copies if
+   supported, adds eligible item to cart and applies code before checkout.
+   No real payment/delivery. Check totals before placing any simulated order.
+4. Optional: test slow mode with two quick comments; mute/unmute host mic,
+   turn camera off/on, and reconnect phone. Owner > Broadcasts: confirm
+   counts and duration. End live on laptop; phone should return to live list.
+5. Rehearse from different networks using the existing relay configuration.
+   Start with 2 viewers, then 4. Six remains experimental and Data saver
+   only. Check network stability, sound, video, and actual device heat/load.
+
+LIMITS
+This is a private, single-instance peer-to-peer WebRTC test, NOT a managed
+broadcast/CDN or production streaming architecture. Four viewers is the
+standard room cap, six experimental, 24 aggregate joined viewers and at
+most 20 active rooms. No guarantee of resolution, low latency, availability
+or international-scale viewers. Live signaling/engagement state is volatile.
+Media connections and TURN credentials depend on the existing relay config.
+No replay/recording, real payment, real courier, or commercial launch.
+Keep the existing persistent SQLite disk and backup practice; do not delete
+existing records. V29 is intended for commercial infrastructure preparation.
+
+VALIDATION
+Local HTTP regression checks passed for historical refund and order-history
+restoration, strict room limits and 24-slot admission, mocked Cloudflare
+credential configuration, and V27→V28 data preservation, coupon
+ownership/expiry, chat moderation and slow mode, reconnect-safe cheers,
+owner counters and session resets; V27 marketplace suite (V26→V28 migration,
+photos, variants, stock conflicts, pricing, refunds/transfer tests, catalogue
+and restart persistence) passed. Node mock DOM/media tests passed for
+camera rehearsal, track reuse and shutdown, permission rejection, delayed
+prompt cancellation, offer/chat displays, viewer reconnect and stats.
+A physical camera, microphone, live ICE/TURN video/audio, real browser
+rendering and multi-network/room capacity were NOT verified by these tests.
+The installed Chromium launcher had no browser binary. Test on laptop
+and phone before considering this release verified for live media.
+
+HISTORICAL RELEASE NOTES (V27 AND EARLIER)
+The previous instructions below are retained as reference. Use the V28
+deployment instructions above, not historical version numbers or URLs.
+
 VYRO LIVE 27.0 — Professional Marketplace Edition
 23 December 2026 | PRIVATE TEST ONLY | Mauritius, MUR
 

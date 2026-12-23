@@ -50,6 +50,7 @@ async function task(key,fn,id="globalStatus",message="Done."){
 }
 function requireAccount(){if(!me){navigate("account");throw Error("Sign in first.")}}
 function navigate(destination,sharedId=null){
+ if(page==="studio"&&destination!=="studio"&&typeof exitStudioPreview==="function"&&!room)exitStudioPreview();
  if(page==="account"&&destination!=="account"){clearRecovery();clearSecurity()}
  page=destination;
  for(const section of document.querySelectorAll(".view"))section.hidden=section.id!==destination;
@@ -282,6 +283,7 @@ async function openShared(){
 }
 function renderSellerAccess(){
  const state=me?.seller_status||"none",approved=!!me&&state==="approved";
+ if(!approved&&typeof releasePreview==="function")releasePreview();
  $("studioContent").hidden=!approved;$("sellerApplication").hidden=!me||approved;
  $("applicationForm").hidden=!(me&&["none","rejected"].includes(state));
  $("applicationTitle").textContent=({none:"Become a seller",pending:"Application pending",rejected:"Application not approved",revoked:"Selling access restricted"})[state]||"Become a seller";

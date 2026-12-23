@@ -3,16 +3,131 @@ let room=null,peer=null,host=false,stream=null,pcs=new Map(),pollTimer=null,feat
 let featuredSnapshot=null,productSignature="",catalogSignature="",chatSignature="",chatPaused=false;
 let watchKey=null,watchSequence=0,roomLimit=4,roomQuality="balanced",revisions={},latestMessages=[],deadPeers=new Set();
 let retryTimer=null,recoveryCount=0,recovering=false,pollFailures=0,lastPoll=0,mediaSince=0,stableSince=0,statsTime=0,statsBusy=false,statsLast=null;
+let previewStream=null,previewEpoch=0,previewBusy=false,previewKey="",startingCamera=false;
+let liveOffer=null,livePromoSignature="",pinnedChat=null,slowChat=false,cheered=false;
+let hostSamples=new Map(),micContext=null,micFrame=null;
 const mediaPresets={saver:{width:360,height:640,fps:18,bitrate:350000,label:"Data saver"},balanced:{width:540,height:960,fps:24,bitrate:650000,label:"Balanced"},hd:{width:720,height:1280,fps:30,bitrate:1100000,label:"HD test"}};
 const liveApi=(action,data)=>api("live/"+action,data,{timeout:8000});
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const transient=e=>!e.status||e.status===429||e.status>=500;
 function peerState(){const pc=peer&&pcs.get(peer)?.pc;return pc?.connectionState==="connected"?"connected":recovering||pc?.connectionState==="disconnected"||pc?.connectionState==="failed"?"reconnecting":"connecting"}
 function updateCapacityChoice(){if($("liveLimit").value==="6"){$("liveQuality").value="saver";$("liveQuality").disabled=true}else $("liveQuality").disabled=false}
+function captureConfig(){const quality=$("liveLimit").value==="6"?"saver":$("liveQuality").value;return {quality,limit:Number($("liveLimit").value),facing:$("liveFacing").value||"user"}}
+function captureKey(config){return JSON.stringify(config)}
+function captureDescription(media){
+ const video=media?.getVideoTracks().find(t=>t.readyState==="live"),audio=media?.getAudioTracks().find(t=>t.readyState==="live");
+ const v=video?.getSettings?.()||{},parts=[];
+ if(video)parts.push(v.width&&v.height?v.width+" × "+v.height+(v.frameRate?" · "+Math.round(v.frameRate)+" fps":""):"Camera connected");
+ else parts.push("Camera unavailable");
+ if(v.facingMode)parts.push(v.facingMode==="environment"?"Rear-facing":"Front-facing");
+ parts.push(audio?"Microphone connected (not a sound-quality test)":"Microphone unavailable");
+ return parts.join(" · ");
+}
+function previewValid(){return !!previewStream&&previewKey===captureKey(captureConfig())&&previewStream.getVideoTracks().some(t=>t.readyState==="live")&&previewStream.getAudioTracks().some(t=>t.readyState==="live")}
+function previewButtons(){
+ $("testCamera").disabled=previewBusy||startingCamera;$("stopCamera").disabled=(!previewStream&&!previewBusy)||startingCamera;
+ $("startBroadcast").disabled=startingCamera||previewBusy||!previewValid()||!!room;
+}
+function stopMeter(){
+ if(micFrame!==null&&typeof cancelAnimationFrame==="function")cancelAnimationFrame(micFrame);
+ micFrame=null;const ctx=micContext;micContext=null;if(ctx)ctx.close().catch(()=>{});
+ $("micTestPanel").hidden=true;$("micTestLevel").value=0;
+}
+function startMeter(captured){
+ stopMeter();$("micTestPanel").hidden=false;
+ const Audio=typeof window!=="undefined"&&(window.AudioContext||window.webkitAudioContext);
+ if(!Audio||typeof requestAnimationFrame!=="function"){$("micTestStatus").textContent="Microphone level unavailable in this browser.";return}
+ try{
+ const ctx=new Audio();micContext=ctx;
+ const source=ctx.createMediaStreamSource(captured),analyser=ctx.createAnalyser();analyser.fftSize=1024;source.connect(analyser);
+ // No connection to speakers: private level measurement only, no recording.
+ const samples=new Uint8Array(analyser.fftSize);
+ ctx.resume().catch(()=>{});
+ const tick=()=>{
+ if(micContext!==ctx||previewStream!==captured)return;
+ if(ctx.state==="running"){
+ analyser.getByteTimeDomainData(samples);let sum=0;for(const value of samples)sum+=((value-128)/128)**2;
+ const rms=Math.sqrt(sum/samples.length);$("micTestLevel").value=Math.min(1,rms*4);
+ $("micTestStatus").textContent=rms>0.012?"Microphone signal detected":"Speak near the microphone to test";
+ }else $("micTestStatus").textContent="Audio level unavailable. Check browser microphone permissions.";
+ micFrame=requestAnimationFrame(tick)
+ };tick()
+ }catch{stopMeter();$("micTestPanel").hidden=false;$("micTestStatus").textContent="Microphone level unavailable in this browser."}
+}
+function detachPreview(){
+ stopMeter();previewEpoch++;previewBusy=false;const held=previewStream;previewStream=null;previewKey="";
+ $("studioCameraPreview").pause();$("studioCameraPreview").srcObject=null;$("studioCameraPreview").hidden=true;previewButtons();return held;
+}
+function releasePreview(message="Camera is off."){
+ const held=detachPreview();held?.getTracks().forEach(t=>t.stop());$("studioCameraState").textContent=message;
+}
+function exitStudioPreview(){
+ releasePreview();
+ if(startingCamera&&!room)stopLive().catch(()=>{});
+}
+async function getCamera(config){
+ if(!navigator.mediaDevices?.getUserMedia)throw Error("Open the HTTPS website in a browser with camera support.");
+ const preset=mediaPresets[config.quality];if(!preset)throw Error("Select a video quality.");
+ const video={width:{ideal:preset.width},height:{ideal:preset.height},facingMode:{ideal:config.facing}};
+ const audio={echoCancellation:true,noiseSuppression:true,autoGainControl:true};
+ try{return await navigator.mediaDevices.getUserMedia({video:{...video,frameRate:{ideal:preset.fps,max:preset.fps}},audio})}
+ catch(e){
+ if(e?.name==="OverconstrainedError")return navigator.mediaDevices.getUserMedia({video,audio});
+ throw e
+ }
+}
+async function testCamera(){
+ requireAccount();if(me?.seller_status!=="approved")throw Error("Approved seller access is required.");if(room||connecting||startingCamera)throw Error("End or leave the current broadcast first.");
+ releasePreview();const epoch=previewEpoch,session=token,config=captureConfig();previewBusy=true;previewButtons();
+ $("studioCameraState").textContent="Requesting camera and microphone permission…";
+ let captured;
+ try{
+ captured=await getCamera(config);
+ if(epoch!==previewEpoch||session!==token||captureKey(config)!==captureKey(captureConfig())){captured.getTracks().forEach(t=>t.stop());return}
+ previewStream=captured;previewKey=captureKey(config);
+ if(!previewValid())throw Error("Camera and microphone must both be available.");
+ for(const track of captured.getTracks())track.addEventListener?.("ended",()=>{if(previewStream===captured)releasePreview("Camera or microphone disconnected. Test again.")});
+ $("studioCameraPreview").hidden=false;$("studioCameraPreview").muted=true;$("studioCameraPreview").srcObject=captured;
+ try{await $("studioCameraPreview").play()}catch{/* native autoplay may be blocked; video controls allow playback */}
+ if(epoch!==previewEpoch)return;
+ $("studioCameraState").textContent="Private preview · "+captureDescription(captured);startMeter(captured);
+ }catch(e){
+ if(epoch!==previewEpoch)return;
+ releasePreview("Camera or microphone unavailable. Check browser permissions and try again.");
+ throw Error("Camera or microphone unavailable. Check browser permissions and try again.");
+ }finally{if(epoch===previewEpoch){previewBusy=false;previewButtons()}}
+}
+function monitorHost(g){
+ if(!host||!stream||statsBusy||Date.now()-statsTime<5000)return;
+ $("hostCapture").textContent=captureDescription(stream);
+ statsTime=Date.now();statsBusy=true;
+ const entries=[...pcs.entries()].filter(([,e])=>e.pc.connectionState==="connected"&&e.pc.getStats);
+ if(!entries.length){hostSamples.clear();$("liveMediaStats").textContent="No connected peers to measure yet.";statsBusy=false;return}
+ Promise.allSettled(entries.map(async([id,e])=>[id,e,await e.pc.getStats()])).then(results=>{
+ if(!current(g)||!host)return;
+ let rate=0,samples=0,count=0,rtt=[];
+ const next=new Map();
+ for(const result of results){
+ if(result.status!=="fulfilled")continue;
+ const [id,entry,report]=result.value;if(pcs.get(id)!==entry)continue;count++;
+ report.forEach(stat=>{
+ if(stat.type==="outbound-rtp"&&(stat.kind==="video"||stat.mediaType==="video")&&Number.isFinite(stat.bytesSent)&&Number.isFinite(stat.timestamp)){
+ const key=id+":"+stat.id,old=hostSamples.get(key);next.set(key,{bytes:stat.bytesSent,time:stat.timestamp});
+ if(old&&stat.timestamp>old.time&&stat.bytesSent>=old.bytes){rate+=(stat.bytesSent-old.bytes)*8/(stat.timestamp-old.time);samples++}
+ }
+ if(stat.type==="candidate-pair"&&stat.nominated&&stat.state==="succeeded"&&Number.isFinite(stat.currentRoundTripTime))rtt.push(stat.currentRoundTripTime);
+ })
+ }
+ hostSamples=next;const parts=[count+" measured peer(s)"];
+ if(samples)parts.push(Math.round(rate)+" kb/s combined video upload");
+ if(rtt.length)parts.push(Math.round(Math.max(...rtt)*1000)+" ms highest RTT");
+ $("liveMediaStats").textContent=parts.join(" · ");
+ }).finally(()=>{if(current(g))statsBusy=false})
+}
 function clearTransport(){
  clearTimeout(pollTimer);clearTimeout(retryTimer);pollTimer=null;retryTimer=null;
  for(const id of [...pcs.keys()])drop(id);deadPeers.clear();revisions={};latestMessages=[];
- statsLast=null;statsTime=0;statsBusy=false;stableSince=0;
+ statsLast=null;statsTime=0;statsBusy=false;stableSince=0;hostSamples.clear();
 }
 async function joinAttempt(g,key){
  const sequence=++watchSequence;
@@ -25,6 +140,7 @@ async function joinAttempt(g,key){
 function monitorStats(data){
  $("liveCapacity").textContent=data.viewers+" / "+(data.limit||roomLimit)+" joined · "+(data.connected||0)+" reported connected"+(data.reconnecting?" · "+data.reconnecting+" reconnecting":"");
  $("livePeak").textContent="Peak "+(data.peak||0)+" · Rejoins "+(data.rejoins||0)+" · "+(mediaPresets[data.quality]?.label||"Balanced");
+ const seconds=Math.max(0,Math.floor(data.uptime||0));$("liveElapsed").textContent=String(Math.floor(seconds/60)).padStart(2,"0")+":"+String(seconds%60).padStart(2,"0");
 }
 function requestSample(g){
  if(host||statsBusy||Date.now()-statsTime<5000)return;
@@ -133,22 +249,57 @@ function updateSound(){
  $("toggleSound").textContent=muted?"Unmute sound":"Mute sound";
  $("toggleSound").setAttribute("aria-pressed",String(muted));
 }
+function updateEngagement(data){
+ if(typeof data.cheers==="number")$("liveCheerCount").textContent=String(data.cheers);
+ if(typeof data.cheered==="boolean")cheered=data.cheered;
+ $("cheerLive").hidden=host;$("cheerLive").disabled=cheered;$("cheerLive").textContent=cheered?"♥ Cheered":"♡ Cheer";$("cheerLive").setAttribute("aria-pressed",String(cheered));
+ if(Object.prototype.hasOwnProperty.call(data,"livePromo"))liveOffer=data.livePromo;
+ const available=liveOffer&&liveOffer.expires_at*1000>Date.now();
+ $("livePromoBanner").hidden=!available;
+ $("copyLivePromo").hidden=host;
+ if(available){
+ $("livePromoTitle").textContent=liveOffer.percent+"% off eligible shop products";
+ $("livePromoCode").textContent=liveOffer.code;
+ $("livePromoExpiry").textContent="Expires "+orderDate(liveOffer.expires_at)+" (MU)";
+ }
+ if(host&&Array.isArray(data.promoOptions)){
+ const signature=JSON.stringify(data.promoOptions);
+ if(signature!==livePromoSignature){
+ const select=$("livePromoSelect"),previous=select.value;livePromoSignature=signature;
+ const blank=node("option","",data.promoOptions.length?"Choose an active code":"No active codes");blank.value="";
+ select.replaceChildren(blank,...data.promoOptions.map(p=>{const option=node("option","",p.code+" · "+p.percent+"% off");option.value=p.code;return option}));
+ select.value=data.promoOptions.some(p=>p.code===previous)?previous:(liveOffer?.code||"");
+ }
+ }
+ $("announcePromo").disabled=!$("livePromoSelect").value;
+ $("clearLivePromo").disabled=!liveOffer;
+}
 function updateChat(data){
+ if(Object.prototype.hasOwnProperty.call(data,"pinnedMessage"))pinnedChat=data.pinnedMessage;
+ $("livePinnedMessage").hidden=!pinnedChat;$("livePinnedText").textContent=pinnedChat?pinnedChat.user+": "+pinnedChat.text:"";$("unpinLiveChat").hidden=!host||!pinnedChat;
+ slowChat=data.slowChat===true;
+ $("slowLiveChat").textContent=slowChat?"Slow mode on":"Slow mode off";$("slowLiveChat").setAttribute("aria-pressed",String(slowChat));$("slowChatNotice").hidden=!slowChat;
  chatPaused=data.chatPaused===true;
  $("pauseChat").textContent=chatPaused?"Resume viewer chat":"Pause viewer chat";
  $("pauseChat").setAttribute("aria-pressed",String(chatPaused));
  $("chatPausedNotice").hidden=!chatPaused;$("chatInput").disabled=!host&&chatPaused;$("sendLiveChat").disabled=!host&&chatPaused;
  if(Array.isArray(data.messages))latestMessages=data.messages;
- const signature=JSON.stringify(latestMessages);
+ const signature=JSON.stringify([latestMessages,pinnedChat?.id]);
  if(signature===chatSignature)return;chatSignature=signature;
  const chat=$("chatLive"),atBottom=chat.scrollHeight-chat.scrollTop-chat.clientHeight<35;
  chat.replaceChildren(...latestMessages.map(m=>{
  const row=node("div","live-message"),p=node("p");p.append(node("b","",m.user+" "),document.createTextNode(m.text));row.append(p);
  if(host){const remove=button("Remove","text-button",()=>task("chat-remove-"+m.id,()=>liveApi("chat-remove",{room,host:true,id:m.id}),"liveActionStatus","Comment removed."));
- remove.setAttribute("aria-label","Remove comment by "+m.user);row.append(remove)}return row
+ remove.setAttribute("aria-label","Remove comment by "+m.user);
+ const actions=node("div","live-message-actions"),pin=button(pinnedChat?.id===m.id?"Pinned":"Pin","text-button",()=>task("chat-pin",()=>liveApi("chat-pin",{room,host:true,id:m.id}),"liveActionStatus","Comment pinned."));
+ pin.disabled=pinnedChat?.id===m.id;pin.setAttribute("aria-label","Pin comment by "+m.user);actions.append(pin,remove);row.append(actions)}return row
  }));if(atBottom)chat.scrollTop=chat.scrollHeight;
 }
 function showSession(title){
+ liveOffer=null;pinnedChat=null;livePromoSignature="";cheered=false;slowChat=false;
+ $("liveElapsed").textContent="00:00";$("liveCheerCount").textContent="0";$("cheerLive").disabled=false;$("livePromoSelect").replaceChildren();$("livePromoSelect").value="";$("hostCapture").textContent="";
+ $("livePromoControls").hidden=!host;$("slowLiveChat").hidden=!host;
+ updateEngagement({cheers:0,cheered:false,livePromo:null,promoOptions:[]});updateChat({messages:[],pinnedMessage:null,slowChat:false,chatPaused:false});
  $("broadcastName").textContent=title;
  $("livePanel").hidden=false;$("liveEmpty").hidden=true;$("liveRooms").hidden=true;
  $("viewerCount").textContent="0 / "+roomLimit+" joined";
@@ -173,32 +324,28 @@ $("videoLive").addEventListener("playing",()=>{hint("");$("playVideo").hidden=tr
 $("videoLive").addEventListener("waiting",()=>{if(room&&!host)hint("Buffering live video…")});
 $("videoLive").addEventListener("error",()=>{if(room&&!host&&!recovering){hint("Video playback unavailable");liveStatus("Tap Reconnect video to try again.")}});
 async function startLive(){
- requireAccount();if(connecting)throw Error("A connection is already starting.");
- connecting=true;const session=token;
+ requireAccount();if(me?.seller_status!=="approved")throw Error("Approved seller access is required.");if(connecting||room)throw Error("End or leave the current broadcast first.");
+ const title=$("titleLive").value.trim(),product=Number($("featured").value),config=captureConfig();
+ if(!title||!product)throw Error("Publish and select a product first, then enter a broadcast title.");
+ if(!previewValid())throw Error("Test your camera and microphone first.");
+ connecting=true;startingCamera=true;const session=token,g=++generation;
+ const captured=detachPreview();stream=captured;previewButtons();
+ const settings=["liveLimit","liveQuality","liveFacing"];settings.forEach(id=>$(id).disabled=true);
  try{
- await stopLive();const g=generation;
- const title=$("titleLive").value.trim(),product=Number($("featured").value),limit=Number($("liveLimit").value);
- const quality=limit===6?"saver":$("liveQuality").value, preset=mediaPresets[quality];
- if(!title||!product||!preset)throw Error("Publish and select a product first, then enter a broadcast title.");
- if(!navigator.mediaDevices?.getUserMedia)throw Error("Open the HTTPS website in a browser with camera support.");
  ice=await api("ice",undefined,{timeout:20000});
  if(g!==generation||token!==session)throw Error("Connection stopped.");
- let captured;
- try{captured=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:preset.width},height:{ideal:preset.height},frameRate:{ideal:preset.fps,max:preset.fps},facingMode:"user"},audio:true})}
- catch(e){
- if(e?.name==="OverconstrainedError"){
- try{captured=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:preset.width},height:{ideal:preset.height},facingMode:"user"},audio:true})}
- catch{throw Error("Camera or microphone unavailable. Check browser permissions and the selected device.")}
- }else throw Error("Camera or microphone unavailable. Check browser permissions and the selected device.")
- }
- if(g!==generation||token!==session){captured.getTracks().forEach(t=>t.stop());throw Error("Connection stopped.")}
- stream=captured;
- try{
- const started=await liveApi("start",{title,product,limit,quality});if(g!==generation||token!==session)throw Error("Connection stopped.");
- room=started.id;host=true;roomLimit=started.limit||limit;roomQuality=started.quality||quality;featuredId=product;featuredSnapshot=products.find(p=>p.id===product)||myProducts.find(p=>p.id===product)||null;connectedRoom={id:room,title,product};showSession(title);
- $("videoLive").srcObject=stream;tryPlay();liveStatus("Broadcast active · "+(ice.relayConfigured?"relay configured":"direct test connection"));lastPoll=Date.now();poll(generation)
- }catch(e){if(g===generation)await stopLive();throw e}
- }finally{connecting=false}
+ if(!captured.getVideoTracks().some(t=>t.readyState==="live")||!captured.getAudioTracks().some(t=>t.readyState==="live"))throw Error("Camera or microphone disconnected. Test again.");
+ const started=await liveApi("start",{title,product,limit:config.limit,quality:config.quality});
+ if(g!==generation||token!==session){if(token===session)liveApi("end",{room:started.id}).catch(()=>{});throw Error("Connection stopped.")}
+ room=started.id;host=true;roomLimit=started.limit||config.limit;roomQuality=started.quality||config.quality;featuredId=product;featuredSnapshot=products.find(p=>p.id===product)||myProducts.find(p=>p.id===product)||null;connectedRoom={id:room,title,product};showSession(title);
+ $("studioCameraState").textContent="Camera is in use by the live broadcast.";
+ $("videoLive").srcObject=stream;tryPlay();liveStatus("Broadcast active · "+(ice.relayConfigured?"relay configured":"direct test connection"));
+ for(const track of captured.getTracks())track.addEventListener?.("ended",()=>{if(current(g)&&host){updateMediaControls();liveStatus("Camera or microphone disconnected. End live and test again.");}});
+ lastPoll=Date.now();poll(g)
+ }catch(e){
+ if(g===generation)await stopLive();
+ throw e
+ }finally{connecting=false;startingCamera=false;settings.forEach(id=>$(id).disabled=false);updateCapacityChoice();previewButtons()}
 }
 async function joinLive(r){
  requireAccount();if(connecting)throw Error("A connection is already starting.");
@@ -215,11 +362,12 @@ async function joinLive(r){
  }finally{connecting=false}
 }
 async function stopLive(){
- generation++;const old=room,wasHost=host,oldPeer=peer,oldWatch=watchKey;
+ generation++;releasePreview();const old=room,wasHost=host,oldPeer=peer,oldWatch=watchKey;
  room=null;peer=null;host=false;watchKey=null;watchSequence=0;connectedRoom=null;featuredId=null;featuredSnapshot=null;productSignature="";catalogSignature="";chatSignature="";chatPaused=false;
- clearTransport();recoveryCount=0;recovering=false;pollFailures=0;lastPoll=0;mediaSince=0;
+ clearTransport();liveOffer=null;pinnedChat=null;cheered=false;slowChat=false;livePromoSignature="";recoveryCount=0;recovering=false;pollFailures=0;lastPoll=0;mediaSince=0;
  if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;
  $("videoLive").pause();$("videoLive").srcObject=null;$("livePanel").hidden=true;$("liveRooms").hidden=false;$("liveBuy").hidden=true;$("playVideo").hidden=true;hint("");liveStatus("Not connected");
+ previewButtons();
  if(old&&token&&(wasHost||oldPeer||oldWatch))await liveApi(wasHost?"end":"leave",wasHost?{room:old}:{room:old,peer:oldPeer,...(oldWatch?{watch_key:oldWatch}:{})}).catch(()=>{});
 }
 function drop(id){const entry=pcs.get(id);if(entry){pcs.delete(id);entry.pc.onconnectionstatechange=null;entry.pc.onicecandidate=null;entry.pc.ontrack=null;entry.pc.close()}}
@@ -294,7 +442,7 @@ async function poll(g){
  for(const e of data.events){if(!current(g))return;try{await acceptSignal(e,g)}catch(err){if(!current(g))return;if(host){deadPeers.add(e.peer);drop(e.peer)}else{drop(e.peer);scheduleRecovery(g,"Signaling needs to reconnect",500)}}}
  if(!current(g))return;
  featuredId=data.product;if(Object.prototype.hasOwnProperty.call(data,"featuredProduct"))featuredSnapshot=data.featuredProduct;updateLiveProduct();
- if(host){if(Array.isArray(data.catalog))updateCatalog(data.catalog);updateMediaControls()}updateChat(data);
+ if(host){if(Array.isArray(data.catalog))updateCatalog(data.catalog);updateMediaControls();monitorHost(g)}updateChat(data);updateEngagement(data);
  if(data.revisions)revisions=data.revisions;
  if(!host){
  if(peerState()==="connected"){
@@ -322,7 +470,28 @@ async function sendChat(){
  await liveApi("chat",{room,peer,host,text});$("chatInput").value="";
 }
 
-$("liveLimit").onchange=updateCapacityChoice;updateCapacityChoice();
+$("liveLimit").onchange=()=>{updateCapacityChoice();releasePreview("Settings changed. Test your camera again.")};updateCapacityChoice();
+$("liveQuality").onchange=$("liveFacing").onchange=()=>releasePreview("Settings changed. Test your camera again.");
+$("testCamera").onclick=()=>task("camera-rehearsal",testCamera,"studioLiveStatus","Camera rehearsal finished. Check preview status.");
+$("stopCamera").onclick=()=>releasePreview();
+$("shareCurrentLive").onclick=()=>{if(room&&connectedRoom)shareLink("live",room,connectedRoom.title)};
+$("cheerLive").onclick=()=>task("live-cheer",async()=>{
+ if(!room||host||cheered)return;const g=generation,answer=await liveApi("cheer",{room,peer,host:false});
+ if(current(g))updateEngagement(answer);
+},"liveActionStatus","Cheer sent.");
+$("livePromoSelect").onchange=()=>{$("announcePromo").disabled=!$("livePromoSelect").value};
+$("announcePromo").onclick=()=>task("live-offer",async()=>{
+ if(!room||!host||!$("livePromoSelect").value)throw Error("Select an active demo code.");
+ await liveApi("promo",{room,host:true,code:$("livePromoSelect").value});
+},"liveActionStatus","Offer announced.");
+$("clearLivePromo").onclick=()=>task("live-offer",()=>liveApi("promo",{room,host:true,code:null}),"liveActionStatus","Offer cleared.");
+$("copyLivePromo").onclick=()=>task("live-copy-code",async()=>{
+ if(!liveOffer||liveOffer.expires_at*1000<=Date.now())throw Error("Offer expired. Check the latest show details.");
+ if(!navigator.clipboard?.writeText)throw Error("Copy unavailable. Type the displayed code in your cart.");
+ await navigator.clipboard.writeText(liveOffer.code);
+},"liveActionStatus","Code copied. Apply it at checkout.");
+$("slowLiveChat").onclick=()=>task("chat-slow",()=>liveApi("chat-slow",{room,host:true,slow:!slowChat}),"liveActionStatus","Slow mode updated.");
+$("unpinLiveChat").onclick=()=>task("chat-pin",()=>liveApi("chat-pin",{room,host:true,id:null}),"liveActionStatus","Comment unpinned.");
 $("reconnectVideo").onclick=()=>reconnectViewer(true,"Manual video reconnect");
 $("toggleMic").onclick=()=>toggleTrack("audio");
 $("toggleCamera").onclick=()=>toggleTrack("video");
@@ -345,3 +514,6 @@ $("liveBuy").onclick=()=>{
  purchase(p.id,true);
 };
 $("liveCart").onclick=()=>navigate("cart");
+
+previewButtons();
+if(typeof window!=="undefined")window.addEventListener("pagehide",()=>{releasePreview();stream?.getTracks().forEach(t=>t.stop())});
