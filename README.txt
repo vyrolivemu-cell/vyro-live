@@ -1,3 +1,109 @@
+VYRO LIVE 29.0 — Mauritius & Rodrigues / Seller Protection
+23 December 2026 | PRIVATE TEST ONLY | Mauritian rupees (MUR)
+
+UPGRADE FROM V28
+1. End active broadcasts. Securely back up the existing test database and
+   record its Database ID, order count, balances and stock before updating.
+   Preserve the existing Render service, persistent disk, VYRO_DB and all
+   environment variables (including preview, owner and Cloudflare settings).
+   Never upload a database, password, secret or credentials to GitHub.
+2. Extract the ZIP into a new VYRO29 folder. Upload all 16 root files (not
+   the enclosing folder) to the existing repository:
+   https://github.com/vyrolivemu-cell/vyro-live/upload/main
+   Commit message: VYRO LIVE 29.0 upgrade
+3. Wait for Render to finish deploying. Refresh (Ctrl+F5 on laptop):
+   https://vyro-live-2lvj.onrender.com/?v=29
+   https://vyro-live-2lvj.onrender.com/owner?v=29
+   Both should show 29.0. Compare the Database ID, previous orders and
+   balances to the recorded values. Stop if anything unexpectedly differs.
+   This version applies additive database changes at startup. No new
+   environment variables are required. Earlier suspended accounts remain
+   suspended and receive a migration decision/history. Existing seller
+   profiles default to Mauritius; sellers based in Rodrigues must edit
+   their profile. Past orders and existing transfer quotes are not rewritten.
+
+WHAT'S NEW — SELLER PROTECTION
+- Only the separately authenticated owner can issue formal warnings,
+  strikes, suspensions, permanent bans or restoration. A specific reason
+  is required and retained in the owner activity log and account history.
+- Signed-in users may report a shop for a specific concern. One pending
+  report per reporter/shop, up to five reports per reporter per day.
+  Reports go to the owner for review or dismissal. Neither a report nor
+  a warning nor a strike automatically suspends/bans anyone. Hosts still
+  control comments in their own broadcasts but cannot issue platform bans.
+- Suspensions remain in effect until the owner restores access. A permanent
+  ban remains until overturned by the owner; there is no automatic timer.
+  The account's sessions are revoked and its active broadcasts close.
+  Listings become unavailable, not deleted; historic orders are preserved.
+- Account > Account decisions & appeals works even when a person cannot
+  sign in. Re-enter the account email and current password to view recorded
+  decisions and appeal one decision once. The dedicated route does not
+  create a shopping session. The owner can accept or uphold an appeal
+  with a recorded reason. Accepting the current suspension/ban restores
+  access; an older appeal never overrides a newer restriction. Accepted
+  strikes are excluded from the active strike count. A restored account
+  signs in again. Reports and decisions are not publicly displayed.
+- The preview has bounded latest history and owner review tables and
+  in-memory authentication rate limits. It does not yet offer moderator
+  roles, automated abuse detection, ban-evasion detection, appeal email
+  delivery, automated deadlines, regulatory verification or a production
+  trust-and-safety operation. Serious issues can be acted on immediately by
+  the owner. Retain the existing emergency End broadcast action.
+
+WHAT'S NEW — MAURITIUS & RODRIGUES
+- Studio > Shop profile, or the initial seller application, chooses the
+  island. Product cards and shop pages show island; buyers can filter
+  catalogue results by seller island. Both islands use MUR.
+- Existing Mauritius district rates retained. New fictional Rodrigues
+  destination base fee: Rs 100 per seller. New fictional inter-island
+  surcharge: Rs 250 per cross-island seller. Owner > Deliveries can edit
+  both. These are examples for testing only, not actual freight quotations.
+- For home delivery the base destination fee is once per seller, plus the
+  surcharge only if the seller island differs from the destination. The
+  backend checks the current rate and cart amount before simulated checkout.
+  Collection is free and must be from each seller on their island.
+  Delivery charges are allocated across each seller's merchandise lines.
+  The existing 5% commission applies to merchandise, not delivery.
+- Existing pending demo transfer quotes retain the agreed fee and their
+  24-hour expiry; no historical payment or order is changed. New orders
+  store the seller island at purchase and show route in fulfilment.
+- No real courier or inter-island shipping provider is connected.
+
+FIRST PRIVATE TEST (USE ONLY FICTIONAL ACCOUNTS)
+1. Owner portal > Accounts > Review on a separate test seller, NOT your
+   main seller. Issue a warning with a fictional reason. Confirm the seller
+   can sign in, see the warning under Account > Account decisions & appeals,
+   and continue listing. Try a strike; no automatic ban.
+2. As another fictional buyer, open the test seller's shop > Report seller.
+   Owner > Moderation: review or dismiss the report. Report alone must not
+   change access. Issue a test suspension from the owner dashboard. Check
+   seller cannot sign in, listings no longer appear and broadcast closes.
+   Seller enters credentials in Account > Account decisions & appeals and
+   submits a fictional appeal. Owner > Moderation accepts it, seller signs
+   in again. Check prior stock and orders are unchanged.
+3. Studio > Shop profile: set one fictional seller to Rodrigues. Shopper
+   applies seller island filter. Cart > Home delivery > Rodrigues: check
+   base fee and surcharge for a Mauritius seller; a Rodrigues seller should
+   incur only the base fee. Two sellers mean two base fees; surcharge is
+   calculated per cross-island seller. Compare free collection. Owner >
+   Deliveries shows route and editable simulated rates. Do not place real
+   orders, enter real addresses, transfer money or share live credentials.
+4. V28 camera rehearsal, live offers, reactions, pinned comments, product
+   variants and galleries are retained. Test with your phone and laptop
+   before a wider private trial.
+
+Release tests: isolated V28 database migration and restart, owner-only
+account actions, report/appeal flow, session revocation, historical order
+and quote preservation, two-island fees, catalogue filter, previous live,
+payment/refund, variant/gallery and mocked client regression tests. These
+are local tests; deployment, physical devices, internet video and real
+commerce have not been verified. Production approval, settlement, privacy,
+consumer terms, abuse operations, courier contracts and scaling require
+further work. Do not disable private-preview protection.
+
+--- HISTORICAL NOTES FROM V28 AND EARLIER ---
+The deployment instructions below are historical. Use V29 instructions above.
+
 VYRO LIVE 28.0 — Professional Live Streaming Edition
 23 December 2026 | PRIVATE TEST ONLY | Mauritius, MUR
 

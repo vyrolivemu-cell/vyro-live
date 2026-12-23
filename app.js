@@ -12,12 +12,13 @@ let shopDirectory=[],activeShop=null,shopState=null,shopRequest=0,categoryReques
 let cart=[],pendingCheckout=null,cartLoaded=false;
 let promoQuote=null,savedState=null,featuredState=null,sharedProduct=null,eventRequest=0;
 let deliveryRates=[],deliveryRateRequest=0;
+let reportTarget=null,appealEmail="",moderationEpoch=0;
 let catalogueState=null,catalogueIndex=0,catalogueRequest=0,catalogueTimer=null;
 let variantProduct=null,variantDraft=[],galleryProduct=null,galleryPhoto="",galleryBusy=false,galleryVersion=0;
 let token="",me=null,products=[],myProducts=[],orders=[],filter="all",page="discover",photo="",photoBusy=false,photoVersion=0,pending=new Set();
 try{token=sessionStorage.getItem("vyro10-session")||""}catch{}
 function setToken(t){
- if(token!==t){catalogueRequest++;catalogueState=null;catalogueIndex=0;variantProduct=null;variantDraft=[];galleryProduct=null;galleryPhoto="";galleryVersion++;for(const id of ["variantDialog","galleryDialog"])if($(id).open)$(id).close();deliveryRates=[];deliveryRateRequest++;$("deliveryMethod").value="";resetDistricts();promoQuote=null;savedState=null;featuredState=null;sharedProduct=null;$("cartPromoCode").value="";$("savedProducts").replaceChildren();$("savedShops").replaceChildren();$("myEvents").replaceChildren();$("myPromos").replaceChildren();caseOrder=null;if($("caseDialog").open)$("caseDialog").close();$("caseNote").value="";paymentHistory=[];transferState=[];sellerFinance=null;if(typeof VyroFinance!=="undefined")VyroFinance.clearPrint();$("transferList").replaceChildren();$("sellerFinanceReport").replaceChildren();$("sellerFinanceCsv").disabled=true;$("sellerFinancePrint").disabled=true;walletState=null;pendingPayout=null;status("payoutStatus","");try{sessionStorage.removeItem("vyro18-payout")}catch{};clearRecovery();clearSecurity();clearLaunchViews();accountUpdates={items:[],unread:0};activeShop=null;shopState=null;shopDirectory=[];categoryProducts=null;cart=[];pendingCheckout=null;cartLoaded=false;sellerStats=null;notificationState={items:[],unread:0};stockProduct=null;reviewOrder=null;try{sessionStorage.removeItem("vyro12-cart")}catch{}}
+ if(token!==t){clearModeration();catalogueRequest++;catalogueState=null;catalogueIndex=0;variantProduct=null;variantDraft=[];galleryProduct=null;galleryPhoto="";galleryVersion++;for(const id of ["variantDialog","galleryDialog"])if($(id).open)$(id).close();deliveryRates=[];deliveryRateRequest++;$("deliveryMethod").value="";resetDistricts();promoQuote=null;savedState=null;featuredState=null;sharedProduct=null;$("cartPromoCode").value="";$("savedProducts").replaceChildren();$("savedShops").replaceChildren();$("myEvents").replaceChildren();$("myPromos").replaceChildren();caseOrder=null;if($("caseDialog").open)$("caseDialog").close();$("caseNote").value="";paymentHistory=[];transferState=[];sellerFinance=null;if(typeof VyroFinance!=="undefined")VyroFinance.clearPrint();$("transferList").replaceChildren();$("sellerFinanceReport").replaceChildren();$("sellerFinanceCsv").disabled=true;$("sellerFinancePrint").disabled=true;walletState=null;pendingPayout=null;status("payoutStatus","");try{sessionStorage.removeItem("vyro18-payout")}catch{};clearRecovery();clearSecurity();clearLaunchViews();accountUpdates={items:[],unread:0};activeShop=null;shopState=null;shopDirectory=[];categoryProducts=null;cart=[];pendingCheckout=null;cartLoaded=false;sellerStats=null;notificationState={items:[],unread:0};stockProduct=null;reviewOrder=null;try{sessionStorage.removeItem("vyro12-cart")}catch{}}
  token=t;try{if(t)sessionStorage.setItem("vyro10-session",t);else sessionStorage.removeItem("vyro10-session")}catch{}
 }
 function restoreCart(){
@@ -51,7 +52,7 @@ async function task(key,fn,id="globalStatus",message="Done."){
 function requireAccount(){if(!me){navigate("account");throw Error("Sign in first.")}}
 function navigate(destination,sharedId=null){
  if(page==="studio"&&destination!=="studio"&&typeof exitStudioPreview==="function"&&!room)exitStudioPreview();
- if(page==="account"&&destination!=="account"){clearRecovery();clearSecurity()}
+ if(page==="account"&&destination!=="account"){clearRecovery();clearSecurity();clearModeration()}
  page=destination;
  for(const section of document.querySelectorAll(".view"))section.hidden=section.id!==destination;
  for(const b of document.querySelectorAll("[data-nav]")){if(b.dataset.nav===destination)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current")}
@@ -101,7 +102,7 @@ function productCard(p,own=false){
  const card=node("article","product");card.id=own?"own-"+p.id:"product-"+p.id;
  const body=node("div","product-body");
  const seller=button(p.shop,"shop text-button",()=>openShop(p.seller));seller.style.padding="0";seller.style.background="transparent";
- body.append(seller);if(p.featured&&!own)body.append(node("span","shop-marker","Featured"));if(p.seller_reviewed)body.append(node("span","shop-marker","Demo shop reviewed"));if(p.review_count)body.append(node("div","rating-line",ratingText(p.seller_rating,p.review_count)));body.append(node("div","category-tag",p.category||"Other"),node("div","product-name",p.name),node("div","price",money(p.price)),node("div","stock",p.hidden?"Hidden by owner":p.paused?"Paused by seller":p.stock?p.stock+" available":"Sold out"));
+ body.append(seller);body.append(node("span","island-tag",p.seller_island||"Mauritius"));if(p.featured&&!own)body.append(node("span","shop-marker","Featured"));if(p.seller_reviewed)body.append(node("span","shop-marker","Demo shop reviewed"));if(p.review_count)body.append(node("div","rating-line",ratingText(p.seller_rating,p.review_count)));body.append(node("div","category-tag",p.category||"Other"),node("div","product-name",p.name),node("div","price",money(p.price)),node("div","stock",p.hidden?"Hidden by owner":p.paused?"Paused by seller":p.stock?p.stock+" available":"Sold out"));
  if(own){
  const actions=node("div","product-actions manage-actions");
  actions.append(button("Edit","secondary",()=>openEdit(p)),button(p.variants?.length?"Variation stock":"Update stock","secondary",()=>openStock(p)),button("Manage variations","secondary",()=>openVariants(p)),button("Gallery ("+(p.photo_slots?.length??(p.has_photo?1:0))+"/4)","secondary",()=>openGallery(p)),button(p.paused?"Resume listing":"Pause listing","",()=>task("pause"+p.id,async()=>{
@@ -152,7 +153,7 @@ function renderProducts(){
 async function loadCatalogue(index=0){
  const request=++catalogueRequest,session=token;
  const range=id=>$(id).value.trim()===""?null:Math.round(Number($(id).value)*100);
- const body={q:$("search").value.trim(),category:$("categoryFilter").value,feed:filter,sort:$("catalogueSort").value||"newest",stock:!!$("catalogueStock").checked,minimum:range("catalogueMin"),maximum:range("catalogueMax"),page:index};
+ const body={q:$("search").value.trim(),category:$("categoryFilter").value,island:$("islandFilter").value,feed:filter,sort:$("catalogueSort").value||"newest",stock:!!$("catalogueStock").checked,minimum:range("catalogueMin"),maximum:range("catalogueMax"),page:index};
  $("cataloguePrev").disabled=true;$("catalogueNext").disabled=true;status("catalogueStatus","Searching catalogue…");
  try{
  const result=await api("catalogue/search",body);
@@ -185,7 +186,7 @@ function renderShops(){
  $("shopDirectory").replaceChildren(...(list.length?list.map(s=>{
  const c=node("article","panel shop-card"),avatar=node("div","shop-avatar",s.shop.slice(0,1).toUpperCase());
  c.append(avatar,node("h2","",s.shop));if(s.seller_reviewed)c.append(node("span","shop-marker","Demo shop reviewed"));
- c.append(node("p","muted",s.bio||"No shop description yet."),node("p","rating-line",ratingText(s.seller_rating,s.review_count)),node("p","muted",s.product_count+" listings · "+s.followers+" followers"),button("Visit shop","primary",()=>openShop(s.id)));return c
+ c.append(node("p","muted",s.bio||"No shop description yet."),node("p","rating-line",ratingText(s.seller_rating,s.review_count)),node("p","muted",(s.island||"Mauritius")+" · "+s.product_count+" listings · "+s.followers+" followers"),button("Visit shop","primary",()=>openShop(s.id)));return c
  }):[empty("No matching approved shops.")]))
 }
 async function loadShops(){shopDirectory=await api("shops");renderShops()}
@@ -199,10 +200,11 @@ async function refreshShop(){
  if(request!==shopRequest||activeShop!==id)return;
  shopState=data;const s=data.shop;
  const identity=node("div","shop-identity");identity.append(node("div","shop-avatar",s.shop.slice(0,1).toUpperCase()));
- const description=node("div");description.append(node("h1","",s.shop));if(s.seller_reviewed)description.append(node("span","shop-marker","Demo shop reviewed · not identity verified"));description.append(node("p","muted",s.bio||"No shop description yet."),node("p","rating-line",ratingText(s.seller_rating,s.review_count)),node("p","muted",s.followers+" followers"));identity.append(description);
+ const description=node("div");description.append(node("h1","",s.shop),node("span","island-tag",s.island||"Mauritius"));if(s.seller_reviewed)description.append(node("span","shop-marker","Demo shop reviewed · not identity verified"));description.append(node("p","muted",s.bio||"No shop description yet."),node("p","rating-line",ratingText(s.seller_rating,s.review_count)),node("p","muted",s.followers+" followers"));identity.append(description);
  const actions=node("div","shop-actions");
  if(me?.id!==s.id)actions.append(button(s.following?"Following ✓":"Follow shop","primary",()=>task("follow-shop",async()=>{requireAccount();await api("follow",{seller:s.id,active:!s.following});await refreshMarketViews()})));
  actions.append(button("Share shop","secondary",async()=>{const url=new URL(location.href);url.search="";url.hash="";url.searchParams.set("shop",String(s.id));try{if(navigator.clipboard){await navigator.clipboard.writeText(url.href);notice("Private shop link copied.");return}}catch{}notice("Private shop link: "+url.href)}));
+ if(me&&me.id!==s.id)actions.append(button("Report seller","secondary",()=>openSellerReport(s)));
  $("shopHeader").replaceChildren(identity,actions);
  $("shopProductCount").textContent=data.products.length+" shown · "+s.product_count+" listings";
  $("shopProducts").replaceChildren(...(data.products.length?data.products.map(p=>productCard(p)):[empty("No visible products yet.")]));
@@ -342,7 +344,7 @@ function renderOrders(){
  const detail=node("div","order-detail");
  detail.append(node("span","delivery-pill",orderStep(o,o.delivery_status)||"Order placed"),node("p","muted","Shop: "+o.shop+" · "+orderDate(o.created_at)));
  if(o.checkout_id)detail.append(node("p","muted","Checkout "+o.checkout_id));
- if(o.delivery_method&&o.delivery_method!=="legacy")detail.append(node("p","muted",fulfilmentName(o.delivery_method)+(o.delivery_region?" · "+o.delivery_region:"")+" (demo only)"));
+ if(o.delivery_method&&o.delivery_method!=="legacy")detail.append(node("p","muted",fulfilmentName(o.delivery_method)+(o.delivery_origin?" · from "+o.delivery_origin:"")+(o.delivery_region?" · to "+o.delivery_region:"")+" (demo only)"));
  if(o.demo_tracking)detail.append(node("p","payment-reference",(o.delivery_method==="collection"?"Fictional collection reference: ":"Fictional tracking: ")+o.demo_tracking));
  if(o.demo_payment_ref)detail.append(node("p","payment-reference","Demo payment: "+o.demo_payment_ref));
  if(o.demo_recipient)detail.append(node("p","demo-address",(o.delivery_method==="collection"?"Fictional collection: ":"Fictional delivery: ")+o.demo_recipient+" · "+o.demo_address+" · "+o.demo_area));
@@ -448,19 +450,19 @@ function changeQuantity(row,quantity){
  row.quantity=quantity;saveCart();renderCart()
 }
 function resetDistricts(){
- const blank=node("option","","Choose district");blank.value="";$("deliveryDistrict").replaceChildren(blank)
+ const blank=node("option","","Choose destination");blank.value="";$("deliveryDistrict").replaceChildren(blank)
 }
 async function loadDeliveryRates(){
  if(!me)return;const session=token,request=++deliveryRateRequest,data=await api("delivery-rates");
  if(session!==token||request!==deliveryRateRequest)return;
  deliveryRates=data.rates;const old=$("deliveryDistrict").value;resetDistricts();
- for(const r of deliveryRates){const o=node("option","",r.region+" · "+money(r.fee)+" / seller");o.value=r.region;$("deliveryDistrict").append(o)}
- if(deliveryRates.some(r=>r.region===old))$("deliveryDistrict").value=old;
+ for(const r of deliveryRates.filter(x=>x.kind!=="surcharge"&&x.region!=="Inter-island surcharge")){const o=node("option","",r.region+" · "+money(r.fee)+" base / seller");o.value=r.region;$("deliveryDistrict").append(o)}
+ if(deliveryRates.some(r=>r.region===old&&r.region!=="Inter-island surcharge"))$("deliveryDistrict").value=old;
  renderCart()
 }
 function cartDelivery(total,valid){
  const method=$("deliveryMethod").value,region=$("deliveryDistrict").value;
- const rate=deliveryRates.find(x=>x.region===region);
+ const rate=deliveryRates.find(x=>x.region===region&&x.region!=="Inter-island surcharge"),surcharge=deliveryRates.find(x=>x.region==="Inter-island surcharge");
  const home=method==="home",collection=method==="collection";
  $("deliveryDistrictField").hidden=!home;
  $("deliveryDistrict").required=home;$("deliveryDistrict").disabled=!home||!!pendingCheckout;
@@ -468,14 +470,15 @@ function cartDelivery(total,valid){
  $("address").disabled=collection||!!pendingCheckout;$("area").disabled=collection||!!pendingCheckout;
  $("deliveryMethod").disabled=!!pendingCheckout;
  $("deliveryBreakdown").hidden=true;
- if(!valid||(!home&&!collection)||(home&&!rate)){$("deliveryQuoteStatus").textContent=home&&!rate?"Choose a district. Refresh demo rates if no districts appear.":"Select a delivery method. Home delivery is charged once per seller; collection is free.";return null}
+ if(!valid||(!home&&!collection)||(home&&(!rate||!surcharge))){$("deliveryQuoteStatus").textContent=home&&(!rate||!surcharge)?"Choose a destination and refresh demo rates.":"Select a delivery method. Home delivery is charged once per seller; collection is free.";return null}
  const shops=new Map();
- for(const row of cart){const p=products.find(x=>x.id===row.id);if(!p)return null;shops.set(p.seller,p.shop)}
- const fee=home?rate.fee*shops.size:0;
+ for(const row of cart){const p=products.find(x=>x.id===row.id);if(!p)return null;shops.set(p.seller,{name:p.shop,island:p.seller_island||"Mauritius"})}
+ const destination=region==="Rodrigues"?"Rodrigues":"Mauritius";const cross=home?[...shops.values()].filter(s=>s.island!==destination).length:0;
+ const fee=home?rate.fee*shops.size+surcharge.fee*cross:0;
  const merchandise=promoQuote?promoQuote.amount:total;
  $("deliveryBreakdown").hidden=false;$("deliveryFeeTotal").textContent=money(fee);$("deliveryGrandTotal").textContent=money(merchandise+fee);
- $("deliveryShopBreakdown").textContent=home?shops.size+" seller(s) × "+money(rate.fee)+" for "+region:"Collect from each seller. No delivery charge.";
- $("deliveryQuoteStatus").textContent="Fictional rate only. Commission excludes delivery fees.";
+ $("deliveryShopBreakdown").textContent=home?shops.size+" seller(s) × "+money(rate.fee)+" for "+region+(cross?" + "+cross+" inter-island × "+money(surcharge.fee):""):"Collect from each seller on their island ("+[...new Set([...shops.values()].map(s=>s.island))].join(", ")+"). No delivery charge.";
+ $("deliveryQuoteStatus").textContent="Fictional rates only. Inter-island surcharge is applied once per cross-island seller. Commission excludes all delivery fees.";
  return {delivery_method:method,delivery_region:home?region:null,delivery_total:fee,checkout_total:merchandise+fee}
 }
 function renderCart(){
@@ -649,13 +652,13 @@ function accountView(){
  $("securityPanel").hidden=!me;renderSupport();renderRehearsal();
  $("updatesLink").hidden=!me;renderNotifications();renderSellerDashboard();renderPayments();renderWallet();
  $("studioGate").hidden=!!me;renderSellerAccess();recoveryState();$("cartGate").hidden=!!me;$("cartContent").hidden=!me;
- if(me){restoreCart();$("shopName").value=me.shop;$("shopBio").value=me.bio;$("displayName").value=me.display_name||""}
+ if(me){restoreCart();$("shopName").value=me.shop;$("shopBio").value=me.bio;$("shopIsland").value=me.island||"Mauritius";$("applyIsland").value=me.island||"Mauritius";$("displayName").value=me.display_name||""}
  renderCart();
 }
 async function loadAccount(){me=await api("me");accountView();await Promise.all([loadMine(),loadOrders(),loadProducts(),loadSellerDashboard().catch(()=>{}),loadNotifications().catch(()=>{})])}
 async function auth(mode){
  await task("auth",async()=>{
- const email=$("email").value.trim(),password=$("pw").value;
+ const email=$("email").value.trim(),password=$("pw").value;$("moderationEmail").value=email;
  if(!$("email").checkValidity()||password.length<10)throw Error("Enter a valid email and a password of at least 10 characters.");
  const r=await api(mode,{email,password});setToken(r.token);$("pw").value="";
  await loadAccount();navigate("discover");await openShared().catch(e=>notice(e.message,true));
@@ -798,8 +801,9 @@ function renderNotifications(){
  else if(!accountUpdates.items.length)accountTarget.append(empty("No account updates yet."));
  else for(const n of accountUpdates.items){
   const row=node("article","update-item"+(!n.read_at?" unread":"")),info=node("div");
-  info.append(node("strong","",({security:"Security",seller:"Seller access",payout:"Demo payout",support:"Help centre",rehearsal:"Seller checklist",transfer:"Demo bank transfer"})[n.kind]||"Account update"),node("p","",n.message),node("p","muted",orderDate(n.created_at)));
+  info.append(node("strong","",({security:"Security",seller:"Seller access",payout:"Demo payout",support:"Help centre",rehearsal:"Seller checklist",transfer:"Demo bank transfer",moderation:"Account moderation"})[n.kind]||"Account update"),node("p","",n.message),node("p","muted",orderDate(n.created_at)));
   const actions=node("div","update-actions");
+  if(n.kind==="moderation")actions.append(button("View decisions","secondary",()=>{navigate("account");$("moderationPanel").scrollIntoView({block:"start"})}));
   if(n.kind==="transfer")actions.append(button("Open demo transfers","secondary",()=>navigate("transfers")));
   if(n.kind==="support"||n.kind==="rehearsal")actions.append(button(n.kind==="support"?"Open Help":"Open checklist","secondary",()=>navigate(n.kind==="support"?"help":"rehearsal")));
   if(!n.read_at)actions.append(button("Mark read","text-button",()=>task("read-account"+n.id,async()=>{await api("account-updates/read",{id:n.id});await loadNotifications()},"globalStatus","Update marked as read.")));
@@ -925,9 +929,16 @@ function setupInstall(){
  };
 }
 function bind(){
- $("catalogueApply").onclick=()=>loadCatalogue(0);$("catalogueReset").onclick=()=>{$("search").value="";$("catalogueMin").value="";$("catalogueMax").value="";$("catalogueSort").value="newest";$("catalogueStock").checked=false;filter="all";updateFilters();chooseCategory("")};
+ $("moderationAccess").onsubmit=e=>{e.preventDefault();viewDecisions()};
+ $("appealForm").onsubmit=e=>{e.preventDefault();submitAppeal()};
+ $("moderationEmail").oninput=()=>{moderationEpoch++;appealEmail="";$("moderationHistory").replaceChildren();$("appealForm").hidden=true;$("appealPassword").value="";$("appealMessage").value="";$("appealDemo").checked=false;status("moderationStatus","")};
+ $("closeReport").onclick=()=>{reportTarget=null;$("sellerReportDialog").close();$("sellerReportForm").reset()};
+ $("sellerReportDialog").addEventListener("close",()=>{reportTarget=null;$("sellerReportForm").reset()});
+ $("sellerReportForm").onsubmit=e=>{e.preventDefault();sendSellerReport()};
+
+ $("catalogueApply").onclick=()=>loadCatalogue(0);$("catalogueReset").onclick=()=>{$("search").value="";$("catalogueMin").value="";$("catalogueMax").value="";$("catalogueSort").value="newest";$("islandFilter").value="";$("catalogueStock").checked=false;filter="all";updateFilters();chooseCategory("")};
  $("cataloguePrev").onclick=()=>loadCatalogue(Math.max(0,catalogueIndex-1));$("catalogueNext").onclick=()=>loadCatalogue(catalogueIndex+1);
- $("catalogueSort").onchange=()=>loadCatalogue(0);$("catalogueStock").onchange=()=>loadCatalogue(0);
+ $("islandFilter").onchange=()=>loadCatalogue(0);$("catalogueSort").onchange=()=>loadCatalogue(0);$("catalogueStock").onchange=()=>loadCatalogue(0);
  $("addVariant").onclick=()=>{if(variantDraft.length<40){variantDraft.push({size:"",colour:"",stock:0});renderVariantRows()}};
  $("closeVariants").onclick=()=>{$("variantDialog").close();variantDraft=[];variantProduct=null};
  $("variantForm").onsubmit=e=>{e.preventDefault();saveVariants()};$("makeSimple").onclick=()=>saveVariants(true);
@@ -1008,7 +1019,7 @@ function bind(){
  $("shopSearch").oninput=renderShops;
  $("openMyShop").onclick=()=>{if(me)openShop(me.id)};
  $("refreshApproval").onclick=()=>task("approval-refresh",refreshSellerAccess,"globalStatus","Seller status refreshed.");
- $("applicationForm").onsubmit=e=>{e.preventDefault();task("apply-seller",async()=>{requireAccount();await api("seller/apply",{shop:$("applyShop").value.trim(),bio:$("applyBio").value.trim(),demo_only:$("applyDemo").checked});$("applicationForm").reset();await refreshSellerAccess()},"applicationStatus","Application submitted.")};
+ $("applicationForm").onsubmit=e=>{e.preventDefault();task("apply-seller",async()=>{requireAccount();await api("seller/apply",{shop:$("applyShop").value.trim(),bio:$("applyBio").value.trim(),island:$("applyIsland").value,demo_only:$("applyDemo").checked});$("applicationForm").reset();await refreshSellerAccess()},"applicationStatus","Application submitted.")};
  $("forgotPassword").onclick=()=>{$("resetEmail").value=$("email").value;$("resetForm").hidden=false;status("resetStatus","")};
  $("cancelReset").onclick=()=>{$("resetForm").reset();$("resetForm").hidden=true};
  $("resetForm").onsubmit=e=>{e.preventDefault();task("reset-password",async()=>{const email=$("resetEmail").value.trim();await api("recovery/reset",{email,code:$("resetCode").value.trim(),password:$("resetPassword").value});$("resetForm").reset();$("resetForm").hidden=true;$("email").value=email;notice("Password reset. Sign in with your new password, then generate a new recovery code.")},"resetStatus","Password reset.")};
@@ -1031,7 +1042,7 @@ function bind(){
  $("refreshLive").onclick=()=>task("live-list",async()=>{requireAccount();await listLive()},"globalStatus","Live sellers refreshed.");
  $("refreshOrders").onclick=()=>task("orders",loadOrders,"globalStatus","Transactions refreshed.");
  $("accountForm").onsubmit=e=>{e.preventDefault();auth(e.submitter?.value||"login")};$("logout").onclick=logout;
- $("profileForm").onsubmit=e=>{e.preventDefault();task("profile",async()=>{requireAccount();await api("profile",{shop:$("shopName").value.trim(),bio:$("shopBio").value.trim()});await loadAccount()},"profileStatus","Shop profile saved.")};
+ $("profileForm").onsubmit=e=>{e.preventDefault();task("profile",async()=>{requireAccount();await api("profile",{shop:$("shopName").value.trim(),bio:$("shopBio").value.trim(),island:$("shopIsland").value});await loadAccount()},"profileStatus","Shop profile saved.")};
  $("photo").onchange=async()=>{const v=++photoVersion;photo="";$("photoPreview").hidden=true;const file=$("photo").files[0];if(!file){photoBusy=false;return}photoBusy=true;status("sellerMsg","Preparing photo…");try{const data=await compressPhoto(file);if(v!==photoVersion)return;photo=data.split(",")[1];$("photoPreview").src=data;$("photoPreview").hidden=false;status("sellerMsg","Photo ready.")}catch(e){if(v===photoVersion){$("photo").value="";status("sellerMsg",e.message,true)}}finally{if(v===photoVersion)photoBusy=false}};
  $("productForm").onsubmit=e=>{e.preventDefault();task("publish",async()=>{
  requireAccount();if(photoBusy)throw Error("Wait for the photo to finish preparing.");
@@ -1049,3 +1060,44 @@ document.addEventListener("DOMContentLoaded",async()=>{
  await loadFeatured().catch(()=>{});await openShared();
  }catch(e){notice(e.message,true)}
 });
+
+function clearModeration(){
+ moderationEpoch++;appealEmail="";reportTarget=null;
+ for(const id of ["moderationEmail","moderationPassword","appealPassword","appealMessage"])$(id).value="";
+ $("appealDemo").checked=false;$("moderationHistory").replaceChildren();$("appealDecision").replaceChildren();$("appealForm").hidden=true;status("moderationStatus","");
+ if($("sellerReportDialog").open)$("sellerReportDialog").close();$("sellerReportForm").reset()
+}
+const modNames={warning:"Warning",strike:"Strike",suspend:"Suspension",ban:"Permanent ban",restore:"Restored"};
+function renderModerationHistory(data,email){
+ appealEmail=email;const target=$("moderationHistory");target.replaceChildren(node("p","moderation-state",({active:"Account active",suspended:"Account suspended",banned:"Account permanently banned"})[data.state]+" · "+data.strike_count+" recorded strike(s)"));
+ const opts=[];
+ for(const r of data.items){
+  const item=node("article","moderation-record");item.append(node("strong","",modNames[r.action]+" · #"+r.id),node("p","muted",orderDate(r.created_at)),node("p","",r.reason));
+  if(r.appeal_status){item.append(node("p","muted","Appeal: "+r.appeal_status),node("p","",r.appeal_message));if(r.decision_note)item.append(node("p","",r.decision_note))}
+  else if(r.action!=="restore"){const o=node("option","",modNames[r.action]+" #"+r.id);o.value=r.id;opts.push(o)}
+  target.append(item);
+ }
+ if(!data.items.length)target.append(empty("No formal account decisions."));
+ $("appealDecision").replaceChildren(...opts);$("appealForm").hidden=!opts.length;
+}
+async function viewDecisions(){
+ if(pending.has("moderation-access"))return;
+ const email=$("moderationEmail").value.trim(),password=$("moderationPassword").value,epoch=++moderationEpoch;
+ $("moderationPassword").value="";appealEmail="";$("appealForm").hidden=true;$("moderationHistory").replaceChildren();
+ await task("moderation-access",async()=>{const data=await api("moderation/access",{email,password});if(epoch===moderationEpoch&&page==="account")renderModerationHistory(data,email)},"moderationStatus","Account decisions loaded.")
+}
+async function submitAppeal(){
+ if(pending.has("moderation-access")||!appealEmail)return;
+ const email=appealEmail,password=$("appealPassword").value,epoch=moderationEpoch,action_id=Number($("appealDecision").value),message=$("appealMessage").value.trim(),demo_only=$("appealDemo").checked;
+ $("appealPassword").value="";
+ await task("moderation-access",async()=>{const data=await api("moderation/appeal",{email,password,action_id,message,demo_only});if(epoch===moderationEpoch&&page==="account"){$("appealMessage").value="";$("appealDemo").checked=false;renderModerationHistory(data,email)}},"moderationStatus","Appeal submitted for owner review.")
+}
+function openSellerReport(shop){
+ if(!me){navigate("account");return}
+ reportTarget=shop.id;$("reportShop").textContent=shop.shop;$("sellerReportForm").reset();status("reportStatus","");$("sellerReportDialog").showModal()
+}
+async function sendSellerReport(){
+ if(!reportTarget||pending.has("seller-report"))return;
+ const target=reportTarget,session=token;
+ await task("seller-report",async()=>{await api("moderation/report",{target,category:$("reportCategory").value,note:$("reportNote").value.trim(),demo_only:$("reportDemo").checked});if(session===token&&reportTarget===target){$("sellerReportDialog").close();notice("Report sent to owner for review. No automatic account action.")}},"reportStatus","Report received.")
+}

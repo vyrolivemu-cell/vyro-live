@@ -1,4 +1,4 @@
-"""VYRO LIVE 28.0 — password-protected single-instance test service."""
+"""VYRO LIVE 29.0 — password-protected single-instance test service."""
 import csv, io, base64, hashlib, hmac, json, os, secrets, sqlite3, threading, time
 from contextlib import contextmanager
 from pathlib import Path
@@ -74,6 +74,8 @@ with db() as c:
         c.execute("ALTER TABLE sessions ADD COLUMN expires INTEGER NOT NULL DEFAULT 0")
     for table,column,definition in (
         ("users","suspended","INTEGER NOT NULL DEFAULT 0"),
+        ("users","moderation_state","TEXT NOT NULL DEFAULT 'active'"),
+        ("users","island","TEXT NOT NULL DEFAULT 'Mauritius'"),
         ("products","hidden","INTEGER NOT NULL DEFAULT 0"),
         ("orders","created_at","INTEGER"),
         ("orders","delivery_status","TEXT NOT NULL DEFAULT 'placed'"),
@@ -92,6 +94,7 @@ with db() as c:
         ("orders","promo_code","TEXT"),
         ("orders","delivery_method","TEXT NOT NULL DEFAULT 'legacy'"),
         ("orders","delivery_region","TEXT"),
+        ("orders","delivery_origin","TEXT"),
         ("orders","delivery_fee","INTEGER NOT NULL DEFAULT 0"),
         ("orders","original_unit_price","INTEGER"),
         ("users","featured","INTEGER NOT NULL DEFAULT 0"),
@@ -264,7 +267,34 @@ with db() as c:
     c.executemany("INSERT OR IGNORE INTO demo_delivery_rates(region,fee) VALUES(?,?)",[
       ("Port Louis",10000),("Pamplemousses",12500),("Rivière du Rempart",15000),
       ("Flacq",15000),("Grand Port",17500),("Savanne",17500),
-      ("Black River",15000),("Plaines Wilhems",10000),("Moka",12500)])
+      ("Black River",15000),("Plaines Wilhems",10000),("Moka",12500),
+      ("Rodrigues",10000),("Inter-island surcharge",25000)])
+
+    # V29: independent moderation ledger and appeals, never destructive deletion.
+    c.executescript("""
+    CREATE TABLE IF NOT EXISTS moderation_actions(
+        id INTEGER PRIMARY KEY, uid INTEGER NOT NULL REFERENCES users(id),
+        action TEXT NOT NULL CHECK(action IN ('warning','strike','suspend','ban','restore')),
+        reason TEXT NOT NULL, created_at INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS moderation_uid ON moderation_actions(uid,id);
+    CREATE TABLE IF NOT EXISTS moderation_appeals(
+        id INTEGER PRIMARY KEY, action_id INTEGER NOT NULL UNIQUE REFERENCES moderation_actions(id),
+        message TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','accepted','upheld')),
+        created_at INTEGER NOT NULL, decided_at INTEGER, decision_note TEXT NOT NULL DEFAULT '');
+    CREATE TABLE IF NOT EXISTS seller_reports(
+        id INTEGER PRIMARY KEY, reporter INTEGER NOT NULL REFERENCES users(id),
+        target INTEGER NOT NULL REFERENCES users(id), category TEXT NOT NULL, note TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','reviewed','dismissed')),
+        created_at INTEGER NOT NULL, decided_at INTEGER, decision_note TEXT NOT NULL DEFAULT '');
+    CREATE INDEX IF NOT EXISTS seller_reports_reporter ON seller_reports(reporter,created_at);
+    CREATE INDEX IF NOT EXISTS seller_reports_status ON seller_reports(status,id);
+    """)
+    # Migration only: older suspensions keep their restriction and may be appealed.
+    c.execute("""INSERT INTO moderation_actions(uid,action,reason,created_at)
+        SELECT id,'suspend','Restriction from an earlier version. Contact the owner for review.',?
+        FROM users WHERE suspended=1 AND moderation_state='active'
+        AND NOT EXISTS(SELECT 1 FROM moderation_actions WHERE uid=users.id)""",(int(time.time()),))
+    c.execute("UPDATE users SET moderation_state='suspended' WHERE suspended=1 AND moderation_state='active'")
 
     # V27: additive photos and variation stock. Existing products stay simple.
     c.executescript("""
@@ -331,7 +361,7 @@ def limit_auth(action, identity):
 
 def public_shop(c, uid, seller):
     row=c.execute("""SELECT u.id,COALESCE(p.shop,'Seller '||u.id) AS shop,
-        COALESCE(p.bio,'') AS bio,u.seller_reviewed,u.featured,
+        COALESCE(p.bio,'') AS bio,u.seller_reviewed,u.featured,u.island,
         (SELECT COUNT(*) FROM follows WHERE seller=u.id) AS followers,
         EXISTS(SELECT 1 FROM follows WHERE seller=u.id AND uid=?) AS following,
         (SELECT COUNT(*) FROM products WHERE uid=u.id AND hidden=0 AND paused=0) AS product_count,
@@ -345,7 +375,7 @@ def public_shop(c, uid, seller):
 def product_list(c, uid, only=None, ids=None, public=False, cat=None, saved=False, featured=False, catalogue=None):
     if not c.in_transaction:c.execute("BEGIN")
     sql = """SELECT p.id,p.uid AS seller,p.name,p.price,p.stock,p.hidden,p.paused,p.revision,p.category,p.description,p.featured,
-             COALESCE(pr.shop,'Seller '||p.uid) AS shop,COALESCE(pr.bio,'') AS bio,u.seller_reviewed AS seller_reviewed,
+             COALESCE(pr.shop,'Seller '||p.uid) AS shop,COALESCE(pr.bio,'') AS bio,u.seller_reviewed AS seller_reviewed,u.island AS seller_island,
              ((p.hidden=0 AND p.paused=0 AND u.suspended=0 AND u.seller_status='approved') AND EXISTS(SELECT 1 FROM photos WHERE pid=p.id)) AS has_photo,
              EXISTS(SELECT 1 FROM photos WHERE pid=p.id) AS photo_exists,
              (SELECT COUNT(*) FROM likes WHERE pid=p.id) AS likes,
@@ -368,6 +398,7 @@ def product_list(c, uid, only=None, ids=None, public=False, cat=None, saved=Fals
     order="p.id DESC";limit=100;offset=0
     if catalogue:
         q=catalogue["q"];stock=catalogue["stock"];sort=catalogue["sort"];feed=catalogue["feed"]
+        if catalogue.get("island"):sql+=" AND u.island=?";params.append(catalogue["island"])
         if q:
             sql+=" AND (instr(lower(p.name||' '||p.description||' '||p.category||' '||COALESCE(pr.shop,'')||' '||COALESCE(pr.bio,'')),lower(?))>0 OR EXISTS(SELECT 1 FROM product_variants v WHERE v.pid=p.id AND instr(lower(v.size||' '||v.colour),lower(?))>0))"
             params.extend([q,q])
@@ -846,7 +877,7 @@ def seller_reviews(c, seller):
     return {**summary,"reviews":rows}
 
 def delivery_rates(c):
-    return [dict(r) for r in c.execute("SELECT region,fee,revision FROM demo_delivery_rates ORDER BY region")]
+    return [dict(r) | {"kind":"surcharge" if r["region"]=="Inter-island surcharge" else "destination"} for r in c.execute("SELECT region,fee,revision FROM demo_delivery_rates ORDER BY region")]
 
 def delivery_selection(d):
     # Missing method preserves legacy V25 pending requests and idempotency.
@@ -856,9 +887,9 @@ def delivery_selection(d):
         require(not any(k in d for k in ("delivery_method","delivery_region","delivery_total","checkout_total")),"Choose home delivery or collection.")
         return method,None,None,None
     region=d.get("delivery_region")
-    require((method=="home" and isinstance(region,str) and 1<=len(region)<=60) or (method=="collection" and region in (None,"")),"Choose a district for home delivery only.")
+    require((method=="home" and isinstance(region,str) and 1<=len(region)<=60) or (method=="collection" and region in (None,"")),"Choose a delivery destination for home delivery only.")
     fee,total=d.get("delivery_total"),d.get("checkout_total")
-    require(type(fee)==int and 0<=fee<=2500000 and type(total)==int and total>0,"Review your delivery charge and checkout total.")
+    require(type(fee)==int and 0<=fee<=5000000 and type(total)==int and total>0,"Review your delivery charge and checkout total.")
     return method,region if method=="home" else None,fee,total
 
 def attach_delivery(c,verified,method,region):
@@ -868,22 +899,29 @@ def attach_delivery(c,verified,method,region):
     values=[(dict(p),qty) for p,qty in verified]
     fee=0
     if method=="home":
-        rate=c.execute("SELECT fee FROM demo_delivery_rates WHERE region=?",(region,)).fetchone()
-        require(rate,"Choose an available Mauritius delivery district.")
+        rate=c.execute("SELECT fee FROM demo_delivery_rates WHERE region=? AND region!='Inter-island surcharge'",(region,)).fetchone()
+        require(rate,"Choose an available delivery destination in Mauritius or Rodrigues.")
         fee=rate["fee"]
     groups={}
     for p,qty in values:
         groups.setdefault(p["uid"],[]).append((p,qty))
         p.update(delivery_method=method,delivery_region=region,delivery_fee=0)
-    for rows in groups.values():
+    for seller,rows in groups.items():
+        base_fee=fee
+        origin=c.execute("SELECT island FROM users WHERE id=?",(seller,)).fetchone()["island"]
+        for p,_ in rows:p["delivery_origin"]=origin
+        if method=="home":
+            destination="Rodrigues" if region=="Rodrigues" else "Mauritius"
+            if origin!=destination:
+                base_fee+=c.execute("SELECT fee FROM demo_delivery_rates WHERE region='Inter-island surcharge'").fetchone()["fee"]
         subtotal=sum(p["price"]*qty for p,qty in rows)
         allocated=0
         for p,qty in rows:
-            p["delivery_fee"]=fee*p["price"]*qty//subtotal
+            p["delivery_fee"]=base_fee*p["price"]*qty//subtotal
             allocated+=p["delivery_fee"]
         # Largest fractional remainders win ties by listing id.
-        order=sorted(rows,key=lambda line:(-(fee*line[0]["price"]*line[1]%subtotal),line[0]["id"],line[0].get("variant_id",0)))
-        for p,_ in order[:fee-allocated]:p["delivery_fee"]+=1
+        order=sorted(rows,key=lambda line:(-(base_fee*line[0]["price"]*line[1]%subtotal),line[0]["id"],line[0].get("variant_id",0)))
+        for p,_ in order[:base_fee-allocated]:p["delivery_fee"]+=1
     return values
 
 def line_delivery(p):
@@ -893,7 +931,7 @@ def delivery_monitor(c):
     groups=[dict(r) for r in c.execute("""SELECT delivery_method,delivery_status,COUNT(*) AS count,
         COALESCE(SUM(delivery_fee),0) AS fees FROM orders GROUP BY delivery_method,delivery_status""")]
     rows=[dict(r) for r in c.execute("""SELECT o.id,o.seller,COALESCE(pr.shop,'Seller '||o.seller) AS shop,
-        o.product,o.quantity,o.delivery_method,o.delivery_region,o.delivery_fee,o.delivery_status,o.demo_tracking,o.created_at,o.updated_at,
+        o.product,o.quantity,o.delivery_method,o.delivery_region,o.delivery_fee,o.delivery_origin,o.delivery_status,o.demo_tracking,o.created_at,o.updated_at,
         EXISTS(SELECT 1 FROM order_cases a WHERE a.order_id=o.id AND a.state='open') AS on_hold
         FROM orders o LEFT JOIN profiles pr ON pr.uid=o.seller
         ORDER BY CASE WHEN o.delivery_status IN ('placed','confirmed','packed','dispatched') THEN 0 ELSE 1 END,o.id DESC LIMIT 250""")]
@@ -918,8 +956,8 @@ def record_demo_sale(c, uid, key, verified, recipient, address, area, now, ref):
         oid=c.execute("""INSERT INTO orders(buyer,seller,product,amount,commission,created_at,quantity,unit_price,checkout_id,demo_recipient,demo_address,demo_area,demo_payment_ref)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",(uid,p["uid"],sale_name,amount,commission,now,qty,p["price"],checkout_id,recipient,address,area,ref)).lastrowid
         if isinstance(p,dict) and p.get("delivery_method"):
-            c.execute("UPDATE orders SET delivery_method=?,delivery_region=?,delivery_fee=? WHERE id=?",
-                      (p["delivery_method"],p["delivery_region"],p["delivery_fee"],oid))
+            c.execute("UPDATE orders SET delivery_method=?,delivery_region=?,delivery_fee=?,delivery_origin=? WHERE id=?",
+                      (p["delivery_method"],p["delivery_region"],p["delivery_fee"],p.get("delivery_origin"),oid))
         if isinstance(p,dict) and p.get("promo_code"):
             c.execute("UPDATE orders SET promo_code=?,original_unit_price=? WHERE id=?",(p["promo_code"],p["original_unit_price"],oid))
         c.execute("INSERT INTO order_events(order_id,status,created_at) VALUES(?,?,?)",(oid,"placed",now))
@@ -1014,7 +1052,7 @@ def import_demo_statement(c,rows,now):
                         if item.get("promo_code"):
                             p=dict(p);p.update(price=item["price"],original_unit_price=item["original_unit_price"],promo_code=item["promo_code"])
                         if item.get("delivery_method"):
-                            p=dict(p);p.update(delivery_method=item["delivery_method"],delivery_region=item.get("delivery_region"),delivery_fee=item["delivery_fee"])
+                            p=dict(p);p.update(delivery_method=item["delivery_method"],delivery_region=item.get("delivery_region"),delivery_fee=item["delivery_fee"],delivery_origin=item.get("delivery_origin"))
                         verified.append((p,item["quantity"]))
                 if outcome=="matched":
                     payment_ref=demo_ref("D-")
@@ -1089,7 +1127,7 @@ def finance_report(c,month,uid=None,export=False,kind="month"):
     rows=[dict(r) for r in c.execute("""SELECT o.id,o.created_at,o.seller,COALESCE(pr.shop,'Seller '||o.seller) AS shop,o.product,o.quantity,o.amount AS gross,o.commission,
         COALESCE(r.amount,0) AS refunds,COALESCE(r.commission,0) AS reversed,
         o.amount-COALESCE(r.amount,0) AS net_sales,o.commission-COALESCE(r.commission,0) AS net_commission,
-        o.amount-o.commission-COALESCE(r.amount,0)+COALESCE(r.commission,0) AS net_share,o.delivery_status,o.demo_payment_ref,o.delivery_method,o.delivery_region,o.delivery_fee,o.amount-o.delivery_fee AS merchandise,CASE WHEN r.order_id IS NOT NULL THEN o.delivery_fee ELSE 0 END AS delivery_refund
+        o.amount-o.commission-COALESCE(r.amount,0)+COALESCE(r.commission,0) AS net_share,o.delivery_status,o.demo_payment_ref,o.delivery_method,o.delivery_region,o.delivery_fee,o.delivery_origin,o.amount-o.delivery_fee AS merchandise,CASE WHEN r.order_id IS NOT NULL THEN o.delivery_fee ELSE 0 END AS delivery_refund
         """+joins+where+" ORDER BY o.id DESC LIMIT ?",args+(limit,))]
     delivery=dict(c.execute("""SELECT COALESCE(SUM(o.delivery_fee),0) AS gross,
         COALESCE(SUM(CASE WHEN r.order_id IS NOT NULL THEN o.delivery_fee ELSE 0 END),0) AS refunds
@@ -1148,7 +1186,7 @@ def customer_document(c,uid,ref):
         (SELECT ref FROM demo_transfers t WHERE t.payment_ref=p.ref) AS transfer_ref
         FROM demo_payments p WHERE ref=? AND buyer=? AND status='simulated_success'""",(ref,uid)).fetchone()
     require(p,"Demo payment not found.",404)
-    rows=[dict(r) for r in c.execute("""SELECT o.id,o.product,o.quantity,o.unit_price,o.amount,o.delivery_status,o.original_unit_price,o.promo_code,o.delivery_method,o.delivery_region,o.delivery_fee,
+    rows=[dict(r) for r in c.execute("""SELECT o.id,o.product,o.quantity,o.unit_price,o.amount,o.delivery_status,o.original_unit_price,o.promo_code,o.delivery_method,o.delivery_region,o.delivery_fee,o.delivery_origin,
         COALESCE(pr.shop,'Seller '||o.seller) AS shop,o.seller,o.demo_recipient,o.demo_address,o.demo_area,
         COALESCE(r.amount,0) AS refund,r.ref AS refund_ref
         FROM orders o LEFT JOIN profiles pr ON pr.uid=o.seller LEFT JOIN demo_refunds r ON r.order_id=o.id
@@ -1229,6 +1267,68 @@ def launch_snapshot(c):
         "seller_submitted":c.execute("SELECT COUNT(*) FROM seller_rehearsals WHERE status='submitted'").fetchone()[0],
         "tickets":support_list(c),"rehearsals":rehearsals}
 
+REPORT_CATEGORIES=("Misleading listing","Fraud concern","Prohibited product","Harassment","Other")
+ISLANDS=("Mauritius","Rodrigues")
+def island_choice(value):
+    require(value in ISLANDS,"Select Mauritius or Rodrigues")
+    return value
+def positive_id(value):
+    require(type(value)==int and 0<value<=2**63-1,"Invalid record")
+    return value
+
+def moderation_history(c,uid):
+    user=c.execute("SELECT moderation_state,suspended FROM users WHERE id=?",(uid,)).fetchone()
+    require(user,"Account not found",404)
+    rows=[dict(r) for r in c.execute("""SELECT m.id,m.action,m.reason,m.created_at,
+        a.status AS appeal_status,a.message AS appeal_message,a.decision_note,a.decided_at
+        FROM moderation_actions m LEFT JOIN moderation_appeals a ON a.action_id=m.id
+        WHERE m.uid=? ORDER BY m.id DESC LIMIT 100""",(uid,))]
+    strikes=c.execute("""SELECT COUNT(*) FROM moderation_actions m
+        LEFT JOIN moderation_appeals a ON a.action_id=m.id
+        WHERE m.uid=? AND m.action='strike' AND COALESCE(a.status,'')!='accepted'""",(uid,)).fetchone()[0]
+    return {"state":user["moderation_state"],"strike_count":strikes,"items":rows}
+def moderation_credentials(c,d):
+    email=clean(d.get("email"),254).lower()
+    password=d.get("password")
+    require(isinstance(password,str) and 10<=len(password)<=256,"Enter account email and password")
+    limit_auth("moderation-access",email)
+    user=c.execute("SELECT id,password,salt FROM users WHERE email=?",(email,)).fetchone()
+    # Same error for unknown account and incorrect credentials.
+    require(user and hmac.compare_digest(user["password"],digest(password,user["salt"])),"Incorrect email or password",401)
+    return user["id"]
+
+def owner_account_decision(c,uid,action,reason,now):
+    row=c.execute("SELECT suspended,moderation_state FROM users WHERE id=?",(uid,)).fetchone()
+    require(row,"Account not found",404)
+    if action in ("warning","strike"):
+        require(not row["suspended"],"Restore account before issuing a new warning or strike",409)
+    elif action=="suspend":
+        require(not row["suspended"],"Account is already restricted",409)
+    elif action=="ban":
+        require(row["moderation_state"]!="banned","Account already permanently banned",409)
+    elif action=="restore":
+        require(row["suspended"],"Account is already active",409)
+    if action in ("suspend","ban","restore"):
+        state={"suspend":"suspended","ban":"banned","restore":"active"}[action]
+        c.execute("UPDATE users SET suspended=?,moderation_state=? WHERE id=?",(int(action!="restore"),state,uid))
+        if action!="restore":c.execute("DELETE FROM sessions WHERE uid=?",(uid,))
+    aid=c.execute("INSERT INTO moderation_actions(uid,action,reason,created_at) VALUES(?,?,?,?)",(uid,action,reason,now)).lastrowid
+    account_update(c,uid,"moderation",{"warning":"Owner warning","strike":"Owner strike","suspend":"Account suspended","ban":"Account permanently banned","restore":"Account restored"}[action]+": "+reason,now)
+    owner_audit(c,"Account "+action,f"Account #{uid} · decision #{aid} · {reason}")
+    return aid
+
+def moderation_overview(c):
+    actions=[dict(r) for r in c.execute("""SELECT m.*,COALESCE(p.shop,'Account '||m.uid) AS shop
+        FROM moderation_actions m LEFT JOIN profiles p ON p.uid=m.uid ORDER BY m.id DESC LIMIT 150""")]
+    appeals=[dict(r) for r in c.execute("""SELECT a.*,m.uid,m.action,m.reason,COALESCE(p.shop,'Account '||m.uid) AS shop
+        FROM moderation_appeals a JOIN moderation_actions m ON m.id=a.action_id LEFT JOIN profiles p ON p.uid=m.uid
+        ORDER BY CASE WHEN a.status='pending' THEN 0 ELSE 1 END,a.id DESC LIMIT 150""")]
+    reports=[dict(r) for r in c.execute("""SELECT r.*,COALESCE(p.shop,'Account '||r.target) AS shop
+        FROM seller_reports r LEFT JOIN profiles p ON p.uid=r.target
+        ORDER BY CASE WHEN r.status='pending' THEN 0 ELSE 1 END,r.id DESC LIMIT 150""")]
+    return {"actions":actions,"appeals":appeals,"reports":reports,
+            "pending":c.execute("SELECT (SELECT COUNT(*) FROM seller_reports WHERE status='pending')+(SELECT COUNT(*) FROM moderation_appeals WHERE status='pending')").fetchone()[0]}
+
 def route(path, post, d, session, device="Browser"):
     session=session_digest(session)
     with db() as c:
@@ -1247,12 +1347,27 @@ def route(path, post, d, session, device="Browser"):
                 c.execute("INSERT INTO users(email,password,salt) VALUES(?,?,?)",(email,digest(password,salt),salt))
             user=c.execute("SELECT * FROM users WHERE email=?",(email,)).fetchone()
             require(user and hmac.compare_digest(user["password"],digest(password,user["salt"])),"Incorrect email or password",401)
-            require(not user["suspended"],"This account is suspended. Contact the platform owner.",403)
+            require(not user["suspended"],"This account is "+("permanently banned" if user["moderation_state"]=="banned" else "suspended")+". Open Account decisions & appeals below sign-in.",403)
             token=secrets.token_urlsafe(32)
             c.execute("DELETE FROM sessions WHERE expires<=?",(now,))
             c.execute("INSERT INTO sessions(token,uid,expires,created_at,device) VALUES(?,?,?,?,?)",(session_digest(token),user["id"],now+86400,now,device))
             account_update(c,user["id"],"security","New account sign-in on "+device+".",now)
             return {"token":token}
+        if path in ("/api/moderation/access","/api/moderation/appeal") and post:
+            target=moderation_credentials(c,d)
+            if path.endswith("/access"):
+                return moderation_history(c,target)
+            action_id=positive_id(d.get("action_id"))
+            message=clean(d.get("message"),800,10)
+            require(d.get("demo_only") is True,"Confirm fictional test details only")
+            c.execute("BEGIN IMMEDIATE")
+            row=c.execute("SELECT id FROM moderation_actions WHERE id=? AND uid=? AND action!='restore'",(action_id,target)).fetchone()
+            require(row,"Decision unavailable",404)
+            require(not c.execute("SELECT id FROM moderation_appeals WHERE action_id=?",(action_id,)).fetchone(),"An appeal already exists for this decision",409)
+            require(c.execute("""SELECT COUNT(*) FROM moderation_appeals a JOIN moderation_actions m ON m.id=a.action_id
+                WHERE m.uid=? AND a.created_at>?""",(target,now-86400)).fetchone()[0]<10,"Daily appeal limit reached",429)
+            c.execute("INSERT INTO moderation_appeals(action_id,message,created_at) VALUES(?,?,?)",(action_id,message,now))
+            return moderation_history(c,target)
         if path=="/api/recovery/reset" and post:
             email=clean(d.get("email"),254).lower()
             code=clean(d.get("code"),128); password=d.get("password")
@@ -1278,7 +1393,9 @@ def route(path, post, d, session, device="Browser"):
             require(sort in ("newest","price_asc","price_desc","popular") and feed in ("all","liked","following") and type(stock)==bool and type(page)==int and 0<=page<=500,"Invalid catalogue filter")
             lo=d.get("minimum");hi=d.get("maximum")
             require(all(x is None or type(x)==int and 0<=x<=100000000 for x in (lo,hi)) and (lo is None or hi is None or lo<=hi),"Invalid price range")
-            results=product_list(c,uid,cat=cat,catalogue=dict(q=q,sort=sort,feed=feed,stock=stock,page=page,minimum=lo,maximum=hi))
+            island=d.get("island") or None
+            if island is not None:island_choice(island)
+            results=product_list(c,uid,cat=cat,catalogue=dict(q=q,sort=sort,feed=feed,stock=stock,page=page,minimum=lo,maximum=hi,island=island))
             return {"items":results[:24],"page":page,"has_more":len(results)>24 and page<500}
         if path.startswith("/api/gallery/") and not post:
             parts=path.split("/")
@@ -1320,6 +1437,19 @@ def route(path, post, d, session, device="Browser"):
             require(img,"Image not found",404)
             return ("image/jpeg",img["jpeg"])
         require(uid,"Sign in first",401)
+        if path=="/api/moderation/history" and not post:
+            return moderation_history(c,uid)
+        if path=="/api/moderation/report" and post:
+            target=positive_id(d.get("target"));cat=d.get("category");note=clean(d.get("note"),600,10)
+            require(cat in REPORT_CATEGORIES and d.get("demo_only") is True,"Choose a reason and confirm fictional test details")
+            require(target!=uid,"You cannot report your own account")
+            c.execute("BEGIN IMMEDIATE");active_session(c,uid,session)
+            require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0 AND seller_status='approved'",(target,)).fetchone(),"Seller unavailable",404)
+            require(not c.execute("SELECT id FROM seller_reports WHERE reporter=? AND target=? AND status='pending'",(uid,target)).fetchone(),"A report is already awaiting review",409)
+            require(c.execute("SELECT COUNT(*) FROM seller_reports WHERE reporter=? AND created_at>?",(uid,now-86400)).fetchone()[0]<5,"Daily report limit reached",429)
+            rid=c.execute("INSERT INTO seller_reports(reporter,target,category,note,created_at) VALUES(?,?,?,?,?)",(uid,target,cat,note,now)).lastrowid
+            return {"id":rid,"status":"pending"}
+
         if path=="/api/delivery-rates" and not post:
             return {"demo_only":True,"rates":delivery_rates(c)}
         if path=="/api/saved" and not post:
@@ -1448,7 +1578,7 @@ def route(path, post, d, session, device="Browser"):
                 c.execute("UPDATE account_updates SET read_at=COALESCE(read_at,?) WHERE uid=? AND id<=?",(now,uid,through))
             return {"ok":True}
         if path=="/api/me" and not post:
-            user=c.execute("SELECT email,seller_status,seller_reviewed,recovery_hash IS NOT NULL AS recovery_ready FROM users WHERE id=?",(uid,)).fetchone()
+            user=c.execute("SELECT email,seller_status,seller_reviewed,island,moderation_state,recovery_hash IS NOT NULL AS recovery_ready FROM users WHERE id=?",(uid,)).fetchone()
             profile=c.execute("SELECT shop,bio,display_name FROM profiles WHERE uid=?",(uid,)).fetchone()
             return {"id":uid,**dict(user),"shop":profile["shop"] if profile else shop_name(c,uid),"bio":profile["bio"] if profile else "","display_name":profile["display_name"] if profile else ""}
         if path=="/api/seller/apply" and post:
@@ -1458,7 +1588,8 @@ def route(path, post, d, session, device="Browser"):
             current=c.execute("SELECT seller_status FROM users WHERE id=? AND suspended=0",(uid,)).fetchone()
             require(current and current["seller_status"] in ("none","rejected"),"An application is already pending or selling access is restricted",409)
             c.execute("INSERT INTO profiles(uid,shop,bio) VALUES(?,?,?) ON CONFLICT(uid) DO UPDATE SET shop=excluded.shop,bio=excluded.bio",(uid,shop,bio))
-            c.execute("UPDATE users SET seller_status='pending',seller_reviewed=0,seller_requested_at=?,seller_decided_at=NULL WHERE id=?",(now,uid))
+            island=island_choice(d.get("island","Mauritius"))
+            c.execute("UPDATE users SET seller_status='pending',seller_reviewed=0,seller_requested_at=?,seller_decided_at=NULL,island=? WHERE id=?",(now,island,uid))
             account_update(c,uid,"seller","Seller application submitted. Awaiting owner decision.",now)
             return {"ok":True}
         if path=="/api/recovery/create" and post:
@@ -1474,10 +1605,13 @@ def route(path, post, d, session, device="Browser"):
             return {"code":code}
         if path=="/api/profile" and post:
             c.execute("BEGIN IMMEDIATE")
-            approved_seller(c,uid)
+            active_session(c,uid,session);approved_seller(c,uid)
             shop=clean(d.get("shop"),60); bio=clean(d.get("bio",""),240,0)
             old=c.execute("SELECT shop,bio FROM profiles WHERE uid=?",(uid,)).fetchone()
-            if not old or old["shop"]!=shop or old["bio"]!=bio:
+            old_island=c.execute("SELECT island FROM users WHERE id=?",(uid,)).fetchone()["island"]
+            island=island_choice(d.get("island",old_island))
+            c.execute("UPDATE users SET island=? WHERE id=?",(island,uid))
+            if not old or old["shop"]!=shop or old["bio"]!=bio or old_island!=island:
                 c.execute("UPDATE users SET seller_reviewed=0 WHERE id=?",(uid,))
             c.execute("INSERT INTO profiles(uid,shop,bio) VALUES(?,?,?) ON CONFLICT(uid) DO UPDATE SET shop=excluded.shop,bio=excluded.bio",(uid,shop,bio))
             return {"ok":True}
@@ -1706,7 +1840,7 @@ def route(path, post, d, session, device="Browser"):
                 snapshots=[{"id":p["id"],"seller":p["uid"],"name":p["name"],"quantity":qty,"price":p["price"],
                             **({"variant_id":p["variant_id"],"variant_label":p["variant_label"]} if isinstance(p,dict) and p.get("variant_id") else {}),
                             **({"promo_code":p["promo_code"],"original_unit_price":p["original_unit_price"]} if isinstance(p,dict) and p.get("promo_code") else {}),
-                            **({"delivery_method":p["delivery_method"],"delivery_region":p["delivery_region"],"delivery_fee":p["delivery_fee"]} if isinstance(p,dict) and p.get("delivery_method") else {})} for p,qty in verified]
+                            **({"delivery_method":p["delivery_method"],"delivery_region":p["delivery_region"],"delivery_fee":p["delivery_fee"],"delivery_origin":p.get("delivery_origin")} if isinstance(p,dict) and p.get("delivery_method") else {})} for p,qty in verified]
                 c.execute("INSERT INTO demo_transfers(ref,buyer,request_key,amount,lines,recipient,address,area,status,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,'pending',?,?)",
                           (transfer_ref,uid,key,amount,json.dumps(snapshots),recipient,address,area,now,now+86400))
                 result={"ok":True,"payment_status":"awaiting_transfer","transfer_ref":transfer_ref,"amount":amount,"commission":0,"orders":[]}
@@ -1752,7 +1886,7 @@ def route(path, post, d, session, device="Browser"):
             return finance_csv(c,path.rsplit("/",1)[-1],uid)
         if path=="/api/orders" and not post:
             c.execute("BEGIN")
-            rows=[dict(r) for r in c.execute("""SELECT o.id,o.product,o.amount,o.commission,o.created_at,o.delivery_status,o.updated_at,o.quantity,o.unit_price,o.checkout_id,o.demo_recipient,o.demo_address,o.demo_area,o.demo_payment_ref,o.demo_tracking,o.promo_code,o.original_unit_price,o.delivery_method,o.delivery_region,o.delivery_fee,
+            rows=[dict(r) for r in c.execute("""SELECT o.id,o.product,o.amount,o.commission,o.created_at,o.delivery_status,o.updated_at,o.quantity,o.unit_price,o.checkout_id,o.demo_recipient,o.demo_address,o.demo_area,o.demo_payment_ref,o.demo_tracking,o.promo_code,o.original_unit_price,o.delivery_method,o.delivery_region,o.delivery_fee,o.delivery_origin,
                 CASE WHEN o.seller=? THEN 'Sale' ELSE 'Purchase' END AS role,
                 COALESCE(pr.shop,'Seller '||o.seller) AS shop,
                 r.rating AS review_rating,r.comment AS review_comment,r.hidden AS review_hidden
@@ -1864,14 +1998,15 @@ def owner_overview():
             (SELECT COUNT(DISTINCT buyer) FROM orders) AS buyers,
             (SELECT COUNT(*) FROM products) AS products,
             (SELECT COUNT(*) FROM products p JOIN users u ON p.uid=u.id WHERE p.hidden=0 AND p.paused=0 AND u.suspended=0 AND u.seller_status='approved') AS visible_products""").fetchone())
-        users=[dict(r) for r in c.execute("""SELECT u.id,u.email,u.suspended,u.seller_status,u.seller_reviewed,u.seller_requested_at,u.seller_decided_at,
+        users=[dict(r) for r in c.execute("""SELECT u.id,u.email,u.suspended,u.moderation_state,u.island,u.seller_status,u.seller_reviewed,u.seller_requested_at,u.seller_decided_at,
+            (SELECT COUNT(*) FROM moderation_actions m LEFT JOIN moderation_appeals a ON a.action_id=m.id WHERE m.uid=u.id AND m.action='strike' AND COALESCE(a.status,'')!='accepted') AS strikes,
             COALESCE(pr.bio,'') AS bio,
             COALESCE(pr.shop,'Seller '||u.id) AS shop,
             (SELECT COUNT(*) FROM products WHERE uid=u.id) AS products,
             (SELECT COUNT(*) FROM orders WHERE seller=u.id) AS sales,
             (SELECT COUNT(*) FROM orders WHERE buyer=u.id) AS purchases
             FROM users u LEFT JOIN profiles pr ON pr.uid=u.id ORDER BY u.id DESC LIMIT 250""")]
-        applications=[dict(r) for r in c.execute("""SELECT u.id,u.email,u.suspended,u.seller_status,u.seller_reviewed,u.seller_requested_at,u.seller_decided_at,u.featured,
+        applications=[dict(r) for r in c.execute("""SELECT u.id,u.email,u.suspended,u.seller_status,u.seller_reviewed,u.seller_requested_at,u.seller_decided_at,u.featured,u.island,
             COALESCE(pr.shop,'Seller '||u.id) AS shop,COALESCE(pr.bio,'') AS bio
             FROM users u LEFT JOIN profiles pr ON pr.uid=u.id WHERE u.seller_status!='none'
             ORDER BY CASE WHEN u.seller_status='pending' THEN 0 ELSE 1 END,u.id DESC LIMIT 250""")]
@@ -2120,15 +2255,47 @@ def owner_route(path,post,d,token):
                 writer.writerow([csv_cell(r["ref"]),r["buyer"],r["status"],r["origin"],f'{r["amount"]/100:.2f}',f'{r["commission"]/100:.2f}',csv_cell(r["checkout_id"] or ""),datetime.fromtimestamp(r["created_at"],timezone.utc).isoformat() if r["created_at"] else "",f'{r["refunded"]/100:.2f}'])
             owner_audit(c,"Export demo payments","Latest 10000 payment attempts")
         return ("text/csv; charset=utf-8",out.getvalue().encode("utf-8-sig"))
-    if path=="account" and post:
-        uid=d.get("id"); state=d.get("suspended")
-        require(type(uid)==int and uid>0 and type(state)==bool,"Invalid account action")
+    if path=="moderation" and not post:
+        with db() as c:return moderation_overview(c)
+    if path in ("account","moderation/action") and post:
+        uid=positive_id(d.get("id"))
+        if path=="account":
+            require(type(d.get("suspended"))==bool,"Invalid account action")
+            action="suspend" if d["suspended"] else "restore"
+        else:action=d.get("action")
+        require(action in ("warning","strike","suspend","ban","restore"),"Invalid account decision")
+        reason=clean(d.get("reason"),400,5)
         with db() as c:
-            require(c.execute("SELECT id FROM users WHERE id=?",(uid,)).fetchone(),"Account not found",404)
-            c.execute("UPDATE users SET suspended=? WHERE id=?",(int(state),uid))
-            if state: c.execute("DELETE FROM sessions WHERE uid=?",(uid,))
-            owner_audit(c,"Suspend account" if state else "Restore account",uid)
-        if state: close_moderated_rooms(user=uid)
+            c.execute("BEGIN IMMEDIATE")
+            aid=owner_account_decision(c,uid,action,reason,int(time.time()))
+        if action in ("suspend","ban"):close_moderated_rooms(user=uid)
+        return {"ok":True,"id":aid}
+    if path=="moderation/report" and post:
+        rid=positive_id(d.get("id"));state=d.get("status");note=clean(d.get("note"),400,5)
+        require(state in ("reviewed","dismissed"),"Invalid report decision")
+        with db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            require(c.execute("UPDATE seller_reports SET status=?,decision_note=?,decided_at=? WHERE id=? AND status='pending'",(state,note,int(time.time()),rid)).rowcount,"Report already reviewed or unavailable",409)
+            owner_audit(c,"Review seller report",f"Report #{rid} · {state} · {note}")
+        return {"ok":True}
+    if path=="moderation/appeal" and post:
+        aid=positive_id(d.get("id"));state=d.get("status");note=clean(d.get("note"),400,5)
+        require(state in ("accepted","upheld"),"Invalid appeal decision")
+        now=int(time.time())
+        with db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row=c.execute("""SELECT a.status,m.uid,m.id AS action_id,m.action FROM moderation_appeals a
+                JOIN moderation_actions m ON m.id=a.action_id WHERE a.id=?""",(aid,)).fetchone()
+            require(row and row["status"]=="pending","Appeal already reviewed or unavailable",409)
+            c.execute("UPDATE moderation_appeals SET status=?,decision_note=?,decided_at=? WHERE id=?",(state,note,now,aid))
+            account_update(c,row["uid"],"moderation","Appeal "+state+": "+note,now)
+            # Accepted appeal of the CURRENT restriction restores access. Older appeals never override a newer decision.
+            if state=="accepted" and row["action"] in ("suspend","ban"):
+                latest=c.execute("SELECT id FROM moderation_actions WHERE uid=? AND action IN ('suspend','ban','restore') ORDER BY id DESC LIMIT 1",(row["uid"],)).fetchone()
+                user=c.execute("SELECT suspended FROM users WHERE id=?",(row["uid"],)).fetchone()
+                if latest and latest["id"]==row["action_id"] and user["suspended"]:
+                    owner_account_decision(c,row["uid"],"restore","Accepted appeal #"+str(aid)+": "+note[:350],now)
+            owner_audit(c,"Review account appeal",f"Appeal #{aid} · {state} · {note}")
         return {"ok":True}
     if path=="seller" and post:
         uid=d.get("id");action=d.get("action")
@@ -2235,5 +2402,5 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(500,{"error":"Server error. Try again."})
 if __name__=="__main__":
     port=int(os.environ.get("PORT","8000"))
-    print(f"VYRO LIVE 28.0 private test listening on {port}",flush=True)
+    print(f"VYRO LIVE 29.0 private test listening on {port}",flush=True)
     ThreadingHTTPServer(("0.0.0.0",port),Handler).serve_forever()

@@ -145,3 +145,7 @@
 .live-message-actions button{padding:6px 9px}#slowLiveChat[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
 @media(max-width:520px){.live-chat-actions{width:100%}.live-chat-actions button{flex:1}.live-tool-panel{margin:0}.video-title{flex-wrap:wrap}.studio-preflight video{aspect-ratio:4/3}}
 #micTestPanel{display:grid;gap:4px}#micTestPanel label{margin:0}#micTestLevel{width:100%;height:18px;accent-color:var(--green)}
+
+/* V29: clear shop geography and readable seller-protection decisions. */
+.island-tag{display:inline-block;margin:3px 6px;vertical-align:middle;padding:2px 8px;border-radius:8px;background:#29263a;color:#d6c9ff;font-size:12px;font-weight:600}
+.moderation-history{display:grid;gap:8px;margin:12px 0}.moderation-state{border:1px solid var(--line);padding:12px;border-radius:10px;font-weight:700}.moderation-record{border:1px solid var(--line);border-radius:12px;padding:13px;overflow-wrap:anywhere}.moderation-record p{margin:6px 0;white-space:pre-wrap}#moderationPanel{scroll-margin-top:90px}#sellerReportDialog textarea,#appealForm textarea{resize:vertical}

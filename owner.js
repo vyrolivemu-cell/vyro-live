@@ -1,7 +1,7 @@
 "use strict";
 const $=id=>document.getElementById(id);
 let ownerToken="",snapshot=null,launchSnapshot=null,busy=false;
-let transferOverview=null,ownerFinance=null,ownerEstimate=null,deliveryMonitor=null;
+let transferOverview=null,ownerFinance=null,ownerEstimate=null,deliveryMonitor=null,moderationData=null;
 const fmt=new Intl.NumberFormat("en-MU",{minimumFractionDigits:2,maximumFractionDigits:2});
 const money=n=>"Rs "+fmt.format(Number(n||0)/100);
 const number=n=>Number(n||0).toLocaleString("en-MU");
@@ -10,6 +10,7 @@ function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className
 function label(text,cls=""){return el("span","pill "+cls,text)}
 function msg(text,error=false){const e=$("ownerNotice");e.textContent=text;e.classList.toggle("error",error);e.hidden=!text}
 function showGate(message=""){
+ moderationData=null;$("moderationActionForm").reset();for(const id of ["moderationReports","moderationAppeals","moderationActions"])$(id).replaceChildren();txt("moderationPending","0");
  deliveryMonitor=null;for(const id of ["deliveryMonitorSummary","ownerDeliveryRates","ownerDeliveryOrders","ownerDeliveryRegion"])$(id).replaceChildren();$("ownerDeliveryFee").value="";
  ownerToken="";snapshot=null;launchSnapshot=null;transferOverview=null;ownerFinance=null;clearEstimate();$("estimateRate").value="0";$("estimateFixed").value="0";$("estimateExpenses").value="0";$("ownerFinanceSeller").value="";if(typeof VyroFinance!=="undefined")VyroFinance.clearPrint();
  $("ownerTransfers").replaceChildren();$("ownerCredits").replaceChildren();$("ownerFinanceReport").replaceChildren();$("ownerFinanceCsv").disabled=true;$("ownerFinancePrint").disabled=true;$("statementCsv").value="";$("statementDemo").checked=false;txt("statementResult","");
@@ -60,14 +61,14 @@ function renderDeliveryOrders(){
  if(!deliveryMonitor)return;
  const m=$("ownerDeliveryMethod").value,st=$("ownerDeliveryStatus").value,q=$("ownerDeliverySearch").value.trim().toLowerCase();
  const rows=deliveryMonitor.orders.filter(o=>(m==="all"||o.delivery_method===m)&&(st==="all"||(st==="outstanding"?["placed","confirmed","packed","dispatched"].includes(o.delivery_status):o.delivery_status===st))&&[o.id,o.product,o.shop,o.demo_tracking,o.delivery_region].some(v=>String(v??"").toLowerCase().includes(q))).map(o=>[
- "#"+o.id,date(o.created_at),longText(o.shop+" #"+o.seller),longText(o.product+" × "+o.quantity),deliveryMethodName(o.delivery_method),o.delivery_region||"—",money(o.delivery_fee),label(deliveryStatusName(o),o.delivery_status==="delivered"?"green":"amber"),o.on_hold?label("Case hold","red"):"—",longText(o.demo_tracking||"—"),date(o.updated_at)]);
- table("ownerDeliveryOrders",["Order","Date (MU)","Seller","Product","Method","District","Allocated fee","Status","Hold","Demo reference","Updated (MU)"],rows,"No matching fulfilment records.")
+ "#"+o.id,date(o.created_at),longText(o.shop+" #"+o.seller),longText(o.product+" × "+o.quantity),deliveryMethodName(o.delivery_method),(o.delivery_origin?o.delivery_origin+" → ":"")+(o.delivery_region||"Collection"),money(o.delivery_fee),label(deliveryStatusName(o),o.delivery_status==="delivered"?"green":"amber"),o.on_hold?label("Case hold","red"):"—",longText(o.demo_tracking||"—"),date(o.updated_at)]);
+ table("ownerDeliveryOrders",["Order","Date (MU)","Seller","Product","Method","Route / destination","Allocated fee","Status","Hold","Demo reference","Updated (MU)"],rows,"No matching fulfilment records.")
 }
 function renderDeliveryMonitor(){
  if(!deliveryMonitor)return;
  const groups=deliveryMonitor.groups,sums=[["Outstanding lines",groups.filter(g=>["placed","confirmed","packed","dispatched"].includes(g.delivery_status)).reduce((n,g)=>n+g.count,0)],["Delivered / collected",groups.filter(g=>g.delivery_status==="delivered").reduce((n,g)=>n+g.count,0)],["Home delivery lines",groups.filter(g=>g.delivery_method==="home").reduce((n,g)=>n+g.count,0)],["Collection lines",groups.filter(g=>g.delivery_method==="collection").reduce((n,g)=>n+g.count,0)]];
  $("deliveryMonitorSummary").replaceChildren(...sums.map(([name,n])=>{const x=el("div");x.append(el("span","",name),el("strong","",number(n)));return x}));
- table("ownerDeliveryRates",["District","Fictional charge per seller"],deliveryMonitor.rates.map(r=>[r.region,money(r.fee)]),"No rates.");
+ table("ownerDeliveryRates",["Destination / surcharge","Fictional charge per seller"],deliveryMonitor.rates.map(r=>[r.region,money(r.fee)]),"No rates.");
  const old=$("ownerDeliveryRegion").value;$("ownerDeliveryRegion").replaceChildren(...deliveryMonitor.rates.map(r=>{const o=el("option","",r.region);o.value=r.region;return o}));
  if(deliveryMonitor.rates.some(r=>r.region===old))$("ownerDeliveryRegion").value=old;
  updateDeliveryRateInput();renderDeliveryOrders()
@@ -147,13 +148,11 @@ function renderUsers(){
  if(!snapshot)return;
  const q=$("userSearch").value.trim().toLowerCase();
  const rows=snapshot.users.filter(u=>[u.id,u.email,u.shop].some(x=>String(x).toLowerCase().includes(q))).map(u=>{
- const identity=el("div","long-cell");identity.append(el("strong","",u.shop),el("div","muted",u.email));
- return ["#"+u.id,identity,number(u.products),number(u.sales),number(u.purchases),u.suspended?label("Suspended","red"):label("Active","green"),
- action(u.suspended?"Restore":"Suspend",!u.suspended,()=>moderation("account",{id:u.id,suspended:!u.suspended},
- u.suspended?"Restore access for this account?":"Suspend this account? Its sessions will end, listings will be unavailable and active broadcasts will close. Historical orders will be kept.",
- u.suspended?"Account restored.":"Account suspended."))]
+ const identity=el("div","long-cell");identity.append(el("strong","",u.shop),el("div","muted",u.email),el("div","muted",u.island||"Mauritius"));
+ return ["#"+u.id,identity,number(u.products),number(u.sales),number(u.purchases),u.suspended?label(u.moderation_state==="banned"?"Banned":"Suspended","red"):label("Active","green"),number(u.strikes),
+ action("Review",false,()=>selectModerationUser(u.id,u.suspended?"restore":"warning"))]
  });
- table("ownerUsers",["ID","Shop / email","Listings","Sales","Purchases","Status","Action"],rows,"No matching accounts.")
+ table("ownerUsers",["ID","Shop / email","Listings","Sales","Purchases","Status","Strikes","Action"],rows,"No matching accounts.")
 }
 function renderApplications(){
  if(!snapshot)return;
@@ -165,7 +164,7 @@ function renderApplications(){
  if(state==="approved"&&!u.suspended)actions.append(action(u.featured?"Unfeature shop":"Feature shop",false,()=>moderation("feature",{kind:"shop",id:u.id,featured:!u.featured},"Change shop feature placement?","Shop feature updated.")));
  if(state==="approved"){add("Revoke","revoke","Revoke selling access? Listings become unavailable and live broadcasts end; existing orders remain viewable.");if(!u.suspended)add(u.seller_reviewed?"Remove demo review":"Mark demo reviewed",u.seller_reviewed?"unreview":"review",u.seller_reviewed?"Remove the shop's demo review marker?":"Confirm you have reviewed the fictional shop details. This is not real identity verification.")}
  if(state==="revoked"&&!u.suspended)add("Restore selling","restore","Restore this user's selling access?");
- const identity=el("div","long-cell");identity.append(el("strong","",u.shop),el("p","muted",u.email),el("p","muted",u.bio||"No description"));
+ const identity=el("div","long-cell");identity.append(el("strong","",u.shop),el("p","muted",u.email),el("p","muted",u.island||"Mauritius"),el("p","muted",u.bio||"No description"));
  return ["#"+u.id,identity,date(u.seller_requested_at),label(names[state]||state,state==="approved"?"green":state==="pending"?"amber":"red"),u.suspended?"Suspended":u.seller_reviewed?"Demo reviewed":"Not identity verified",actions]
  });
  table("ownerApplications",["ID","Shop details","Applied (MU)","Selling access","Review status","Actions"],rows,"No matching seller applications.")
@@ -327,8 +326,8 @@ async function calculateEstimate(){
  ownerEstimate=r;VyroFinance.estimateView($("estimateResult"),r);$("estimatePrint").disabled=false;txt("estimateStatus","Estimate calculated for all sellers.")
 }
 async function refresh(){
- const session=ownerToken;const [overview,launch]=await Promise.all([api("overview"),api("launch")]);
- if(session!==ownerToken)return;snapshot=overview;launchSnapshot=launch;render();renderLaunch();if(!$("reconcile").hidden)await fetchTransfers();if(!$("finance").hidden)await loadOwnerFinance();if(!$("deliveries").hidden)await fetchDeliveries()
+ const session=ownerToken;const [overview,launch,md]=await Promise.all([api("overview"),api("launch"),api("moderation")]);
+ if(session!==ownerToken)return;snapshot=overview;launchSnapshot=launch;moderationData=md;render();renderLaunch();renderModeration();if(!$("reconcile").hidden)await fetchTransfers();if(!$("finance").hidden)await loadOwnerFinance();if(!$("deliveries").hidden)await fetchDeliveries()
 }
 async function unlock(){
  await run(async()=>{
@@ -342,7 +341,7 @@ async function unlock(){
 function switchTab(id){
  for(const x of document.querySelectorAll(".manage-section"))x.hidden=x.id!==id;
  for(const b of document.querySelectorAll("[data-section]")){if(b.dataset.section===id)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current")}
- if(id==="reconcile")run(fetchTransfers);if(id==="finance")run(loadOwnerFinance);if(id==="deliveries")run(fetchDeliveries);
+ if(id==="moderation")run(fetchModeration);if(id==="reconcile")run(fetchTransfers);if(id==="finance")run(loadOwnerFinance);if(id==="deliveries")run(fetchDeliveries);
 }
 async function csvExport(payments=false){
  await run(async()=>{
@@ -352,6 +351,8 @@ async function csvExport(payments=false){
  },"Demo transaction CSV prepared.")
 }
 document.addEventListener("DOMContentLoaded",async()=>{
+ $("refreshModeration").onclick=()=>run(fetchModeration,"Moderation refreshed.");
+ $("moderationActionForm").onsubmit=e=>{e.preventDefault();const id=Number($("moderationUid").value),decision=$("moderationAction").value,reason=$("moderationReason").value.trim();if(!confirm("Record "+decision+" for account #"+id+"? "+(["ban","suspend"].includes(decision)?"This ends sessions and live activity without deleting orders.":"This decision will be visible to the account.")))return;run(async()=>{await api("moderation/action",{id,action:decision,reason});$("moderationReason").value="";await refresh()},"Owner decision recorded.")};
  $("refreshDeliveries").onclick=()=>run(fetchDeliveries,"Delivery dashboard refreshed.");
  $("ownerDeliverySearch").oninput=renderDeliveryOrders;$("ownerDeliveryStatus").onchange=renderDeliveryOrders;$("ownerDeliveryMethod").onchange=renderDeliveryOrders;
  $("ownerDeliveryRegion").onchange=updateDeliveryRateInput;$("deliveryRateForm").onsubmit=e=>{e.preventDefault();run(saveDeliveryRate)};
@@ -377,3 +378,35 @@ document.addEventListener("DOMContentLoaded",async()=>{
  try{const result=await api("status");$("ownerSetup").hidden=result.configured;$("ownerLoginButton").disabled=!result.configured}
  catch(e){msg(e.message,true)}
 });
+
+const moderationLabels={warning:"Warning",strike:"Strike",suspend:"Suspended",ban:"Banned",restore:"Restored"};
+function selectModerationUser(id,decision="warning"){
+ $("moderationUid").value=id;$("moderationAction").value=decision;$("moderationReason").value="";switchTab("moderation");$("moderationActionForm").scrollIntoView({block:"start"})
+}
+function moderationReview(path,id,choice){
+ const note=window.prompt("Enter a reason for this owner decision (5–400 characters). It will be recorded.");
+ if(note===null)return;
+ if(note.trim().length<5||note.trim().length>400){msg("Enter a reason of 5–400 characters.",true);return}
+ if(path==="appeal"&&choice==="accepted"&&!confirm("Accept this appeal? If it is the current suspension or ban, access will be restored."))return;
+ run(async()=>{await api("moderation/"+path,{id,status:choice,note:note.trim()});await refresh()},"Review recorded.")
+}
+async function fetchModeration(){
+ const session=ownerToken,data=await api("moderation");if(session===ownerToken){moderationData=data;renderModeration()}
+}
+function renderModeration(){
+ if(!moderationData)return;
+ const {reports,appeals,actions,pending}=moderationData;txt("moderationPending",number(pending));
+ const reportRows=reports.map(r=>{
+  const buttons=el("div","manage-actions");buttons.append(action("Review account",false,()=>selectModerationUser(r.target)));
+  if(r.status==="pending")buttons.append(action("Mark reviewed",false,()=>moderationReview("report",r.id,"reviewed")),action("Dismiss",false,()=>moderationReview("report",r.id,"dismissed")));
+  return ["#"+r.id,date(r.created_at),longText(r.shop+" #"+r.target), "#"+r.reporter,r.category,longText(r.note),label(r.status,r.status==="pending"?"amber":"green"),longText(r.decision_note||"—"),buttons]
+ });
+ table("moderationReports",["Report","Date (MU)","Seller","Reporter","Category","Details","State","Review note","Actions"],reportRows,"No seller reports.");
+ const appealRows=appeals.map(a=>{
+  const buttons=el("div","manage-actions");buttons.append(action("Review account",false,()=>selectModerationUser(a.uid)));
+  if(a.status==="pending")buttons.append(action("Accept appeal",false,()=>moderationReview("appeal",a.id,"accepted")),action("Uphold decision",false,()=>moderationReview("appeal",a.id,"upheld")));
+  return ["#"+a.id,date(a.created_at),longText(a.shop+" #"+a.uid),longText(moderationLabels[a.action]+" #"+a.action_id+" · "+a.reason),longText(a.message),label(a.status,a.status==="pending"?"amber":"green"),longText(a.decision_note||"—"),buttons]
+ });
+ table("moderationAppeals",["Appeal","Date (MU)","Account","Decision","Appeal explanation","State","Decision note","Actions"],appealRows,"No account appeals.");
+ table("moderationActions",["Decision","Date (MU)","Account","Action","Reason"],actions.map(a=>["#"+a.id,date(a.created_at),longText(a.shop+" #"+a.uid),label(moderationLabels[a.action],["ban","suspend"].includes(a.action)?"red":"green"),longText(a.reason)]),"No recorded owner decisions.")
+}
