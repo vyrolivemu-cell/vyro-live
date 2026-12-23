@@ -1,4 +1,4 @@
-"""VYRO LIVE 29.0 — password-protected single-instance test service."""
+"""VYRO LIVE 30.0 — password-protected single-instance test service."""
 import csv, io, base64, hashlib, hmac, json, os, secrets, sqlite3, threading, time
 from contextlib import contextmanager
 from pathlib import Path
@@ -288,6 +288,25 @@ with db() as c:
         created_at INTEGER NOT NULL, decided_at INTEGER, decision_note TEXT NOT NULL DEFAULT '');
     CREATE INDEX IF NOT EXISTS seller_reports_reporter ON seller_reports(reporter,created_at);
     CREATE INDEX IF NOT EXISTS seller_reports_status ON seller_reports(status,id);
+    """)
+    # V30: private commercial-readiness records. No production identities or bank data.
+    c.executescript("""
+    CREATE TABLE IF NOT EXISTS verification_requests(
+        id INTEGER PRIMARY KEY, uid INTEGER NOT NULL REFERENCES users(id),
+        merchant_type TEXT NOT NULL CHECK(merchant_type IN ('individual','business')),
+        shop TEXT NOT NULL, island TEXT NOT NULL, profile_signature TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('submitted','reviewed','changes_requested')),
+        submitted_at INTEGER NOT NULL, decided_at INTEGER, note TEXT NOT NULL DEFAULT '');
+    CREATE INDEX IF NOT EXISTS verify_user ON verification_requests(uid,id);
+    CREATE INDEX IF NOT EXISTS verify_status ON verification_requests(status,id);
+    CREATE TABLE IF NOT EXISTS checkout_bursts(uid INTEGER NOT NULL REFERENCES users(id), created_at INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS checkout_bursts_time ON checkout_bursts(created_at);
+    CREATE INDEX IF NOT EXISTS checkout_bursts_user ON checkout_bursts(uid,created_at);
+    CREATE TABLE IF NOT EXISTS risk_reviews(
+        uid INTEGER NOT NULL REFERENCES users(id), signal TEXT NOT NULL, fingerprint TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('reviewed','follow_up')),
+        note TEXT NOT NULL, updated_at INTEGER NOT NULL,
+        PRIMARY KEY(uid,signal,fingerprint));
     """)
     # Migration only: older suspensions keep their restriction and may be appealed.
     c.execute("""INSERT INTO moderation_actions(uid,action,reason,created_at)
@@ -1231,7 +1250,19 @@ LAUNCH_CHECKS=(
     ("sandbox","Payment sandbox and reconciliation","Verify provider sandbox callbacks, signatures, idempotency, amounts, refunds, settlement and error recovery before any real funds."),
     ("security","Independent security review","Review authentication, permissions, secrets, abuse controls, dependency and infrastructure security, monitoring and incident response."),
     ("storage","Backups and recovery","Test backup and restore on a separate environment, database migrations and rollback planning."),
-    ("capacity","Device and capacity testing","Test real devices, networks, media scaling, load, accessibility, failure handling and support staffing.")
+    ("capacity","Device and capacity testing","Test real devices, networks, media scaling, load, accessibility, failure handling and support staffing."),
+    ("mcb_contact","MCB merchant discussion","Record whether MCB has been contacted about VYRO LIVE and the existing SO HIGH FASHION LTD business account. Do not store bank details."),
+    ("mcb_model","Marketplace acceptance","Ask MCB whether third-party sellers, marketplace commission, settlement and refunds are supported and what contracts/onboarding are required."),
+    ("mcb_sandbox","Sandbox access and documentation","Request provider-authorised test environment, integration documentation and technical contact. Never enter credentials here."),
+    ("mcb_checkout","Hosted checkout and callbacks","Plan provider-hosted checkout, authentication of server callbacks, replay protection and amount/currency confirmation. No card data collected."),
+    ("mcb_reconcile","Settlement, refunds and reconciliation","Plan sandbox success, decline, duplicate callback, mismatch, refund, reconciliation and settlement tests. No real transfer."),
+    ("mcb_approval","Commercial approval and operational sign-off","Record remaining provider approval, commercial terms, support and go-live conditions. Review notes never activate payments."),
+    ("mobile_android","Android web app trial","Install from the browser if available. Test camera, microphone, navigation, checkout, notifications in app and background/resume."),
+    ("mobile_ios","iPhone web app trial","Test Add to Home Screen, mobile Safari, camera permissions, safe areas, live playback, checkout and recovery."),
+    ("mobile_store","Native app store readiness","Plan Android and iOS packages, developer accounts, privacy disclosures, store review, signing and real device testing. No native packages yet."),
+    ("delivery_regions","Mauritius and Rodrigues fulfilment","Verify actual courier/collection arrangements, delivery costs, transit time, support and returns for both islands."),
+    ("trust_operations","Fraud and customer support operations","Review demo risk signals manually, test cases and appeals, document incident escalation and staffing."),
+    ("pilot","Controlled pilot and launch approval","Plan a small authorised pilot, review external approvals, security/load tests and rollback plan before opening to the public.")
 )
 SUPPORT_CATEGORIES=("Account","Seller access","Demo checkout","Live streaming","Technical issue","Other")
 REHEARSAL_CHECKS=("profile","business","delivery","returns","payout")
@@ -1269,6 +1300,75 @@ def launch_snapshot(c):
 
 REPORT_CATEGORIES=("Misleading listing","Fraud concern","Prohibited product","Harassment","Other")
 ISLANDS=("Mauritius","Rodrigues")
+VERIFY_CHECKS=("identity","business","fulfilment","returns","settlement","conduct")
+VERIFY_LABELS={"identity":"Identity review preparation","business":"Business or individual seller status","fulfilment":"Island and fulfilment rehearsal","returns":"Returns and buyer support rehearsal","settlement":"Settlement and payout preparation","conduct":"Product and live conduct review"}
+RISK_SIGNALS={
+    "declines":"At least 3 simulated payment declines in 7 days",
+    "cases":"Open demo order support cases for a seller",
+    "reports":"Pending seller reports awaiting owner review",
+    "strikes":"At least 2 recorded strikes not overturned",
+    "transfers":"Demo bank transfer exceptions in 7 days",
+}
+def limit_demo_checkout(c,uid,now):
+    # Called inside a successful write transaction, after idempotency and cart checks.
+    # No account penalty: only slows bursts of new simulated transactions.
+    cutoff=now-300
+    c.execute("DELETE FROM checkout_bursts WHERE created_at<=?",(cutoff,))
+    require(c.execute("SELECT COUNT(*) FROM checkout_bursts WHERE uid=? AND created_at>?",(uid,cutoff)).fetchone()[0]<30,
+            "Too many new demo checkout attempts. Wait up to five minutes. Your account remains active.",429)
+    c.execute("INSERT INTO checkout_bursts(uid,created_at) VALUES(?,?)",(uid,now))
+
+def verification_profile(c,uid):
+    row=c.execute("""SELECT u.island,COALESCE(p.shop,'Seller '||u.id) AS shop,COALESCE(p.bio,'') AS bio
+        FROM users u LEFT JOIN profiles p ON p.uid=u.id WHERE u.id=?""",(uid,)).fetchone()
+    require(row,"Account not found",404)
+    profile=dict(row)
+    signature=hashlib.sha256(json.dumps(profile,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+    return profile,signature
+
+def verification_record(c,uid):
+    row=c.execute("SELECT * FROM verification_requests WHERE uid=? ORDER BY id DESC LIMIT 1",(uid,)).fetchone()
+    if not row:return None
+    data=dict(row);_,signature=verification_profile(c,uid)
+    data["profile_changed"]=data.pop("profile_signature")!=signature
+    return data
+
+def verification_overview(c):
+    rows=[dict(r) for r in c.execute("""SELECT v.uid,u.seller_status,u.suspended FROM verification_requests v JOIN users u ON u.id=v.uid
+        WHERE v.id=(SELECT MAX(id) FROM verification_requests WHERE uid=v.uid)
+        ORDER BY CASE WHEN v.status='submitted' THEN 0 ELSE 1 END,v.id DESC LIMIT 250""")]
+    items=[]
+    for r in rows:
+        item=verification_record(c,r["uid"])
+        items.append({**item,**r})
+    return {"items":items,"pending":sum(x["status"]=="submitted" and not x["profile_changed"] and not x["suspended"] and x["seller_status"]=="approved" for x in items),
+            "demo_only":True,"identity_verified":False,"commercial_enabled":False}
+
+def risk_overview(c,now):
+    # Visible signals, not a fraud score or a punishment. Current groups only.
+    cutoff=now-7*86400
+    queries=(
+        ("declines","SELECT buyer AS uid,COUNT(*) AS n,MAX(rowid) AS latest FROM demo_payments WHERE status='simulated_declined' AND created_at>=? GROUP BY buyer HAVING COUNT(*)>=3",(cutoff,)),
+        ("cases","SELECT o.seller AS uid,COUNT(*) AS n,MAX(a.order_id) AS latest FROM order_cases a JOIN orders o ON o.id=a.order_id WHERE a.state='open' GROUP BY o.seller",()),
+        ("reports","SELECT target AS uid,COUNT(*) AS n,MAX(id) AS latest FROM seller_reports WHERE status='pending' GROUP BY target",()),
+        ("strikes","""SELECT m.uid,COUNT(*) AS n,MAX(m.id) AS latest FROM moderation_actions m LEFT JOIN moderation_appeals a ON a.action_id=m.id
+          WHERE m.action='strike' AND COALESCE(a.status,'')!='accepted' GROUP BY m.uid HAVING COUNT(*)>=2""",()),
+        ("transfers","SELECT buyer AS uid,COUNT(*) AS n,MAX(rowid) AS latest FROM demo_transfers WHERE status='exception' AND decided_at>=? GROUP BY buyer",(cutoff,)),
+    )
+    items=[]
+    for signal,sql,args in queries:
+        for row in c.execute(sql,args):
+            uid,n,latest=row["uid"],row["n"],row["latest"]
+            fingerprint=hashlib.sha256(f"{uid}:{signal}:{n}:{latest}".encode()).hexdigest()
+            review=c.execute("SELECT status,note,updated_at FROM risk_reviews WHERE uid=? AND signal=? AND fingerprint=?",(uid,signal,fingerprint)).fetchone()
+            profile=c.execute("""SELECT COALESCE(p.shop,'Account '||u.id) AS shop,u.moderation_state,u.island FROM users u LEFT JOIN profiles p ON p.uid=u.id WHERE u.id=?""",(uid,)).fetchone()
+            if not profile:continue
+            items.append({"uid":uid,"signal":signal,"description":RISK_SIGNALS[signal],"count":n,"fingerprint":fingerprint,
+                          **dict(profile),"status":review["status"] if review else "unreviewed","note":review["note"] if review else "",
+                          "updated_at":review["updated_at"] if review else None})
+    items.sort(key=lambda r:(r["status"]=="reviewed",r["status"]=="follow_up",-r["count"],r["uid"],r["signal"]))
+    return {"items":items[:250],"total":len(items),"unreviewed":sum(x["status"]=="unreviewed" for x in items),"follow_up":sum(x["status"]=="follow_up" for x in items),"demo_only":True,"automatic_restrictions":False}
+
 def island_choice(value):
     require(value in ISLANDS,"Select Mauritius or Rodrigues")
     return value
@@ -1513,6 +1613,22 @@ def route(path, post, d, session, device="Browser"):
             c.execute("INSERT INTO support_messages(ticket_id,author,message,created_at) VALUES(?,'customer',?,?)",(tid,message,now))
             c.execute("UPDATE support_tickets SET status='open',updated_at=? WHERE id=?",(now,tid))
             return {"ok":True}
+        if path=="/api/seller/verification" and not post:
+            approved_seller(c,uid)
+            return {"request":verification_record(c,uid),"identity_verified":False,"commercial_enabled":False}
+        if path=="/api/seller/verification" and post:
+            kind=d.get("merchant_type");checks=d.get("checks")
+            require(kind in ("individual","business") and isinstance(checks,list) and all(isinstance(k,str) for k in checks) and sorted(checks)==sorted(VERIFY_CHECKS) and d.get("demo_only") is True,
+                    "Confirm all six fictional verification preparation items")
+            c.execute("BEGIN IMMEDIATE");active_session(c,uid,session);approved_seller(c,uid)
+            profile,signature=verification_profile(c,uid)
+            prior=verification_record(c,uid)
+            if prior and not prior["profile_changed"] and prior["status"]=="submitted" and prior["merchant_type"]==kind:return {"ok":True,"id":prior["id"]}
+            require(not prior or prior["profile_changed"] or prior["status"]=="changes_requested","A current verification rehearsal already exists",409)
+            require(c.execute("SELECT COUNT(*) FROM verification_requests WHERE uid=? AND submitted_at>=?",(uid,now-86400)).fetchone()[0]<10,"Daily rehearsal limit reached",429)
+            rid=c.execute("INSERT INTO verification_requests(uid,merchant_type,shop,island,profile_signature,status,submitted_at) VALUES(?,?,?,?,?,'submitted',?)",(uid,kind,profile["shop"],profile["island"],signature,now)).lastrowid
+            account_update(c,uid,"verification","Fictional verification preparation submitted for owner review. No real identity verified.",now)
+            return {"ok":True,"id":rid}
         if path=="/api/seller/rehearsal" and not post:
             approved_seller(c,uid)
             row=c.execute("SELECT merchant_type,status,submitted_at,decided_at,note FROM seller_rehearsals WHERE uid=?",(uid,)).fetchone()
@@ -1782,12 +1898,13 @@ def route(path, post, d, session, device="Browser"):
             else: c.execute("DELETE FROM follows WHERE uid=? AND seller=?",(uid,seller))
             return {"ok":True}
         if path=="/api/buy" and post:
-            c.execute("BEGIN IMMEDIATE")
+            c.execute("BEGIN IMMEDIATE");active_session(c,uid,session)
             require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0",(uid,)).fetchone(),"Account unavailable",403)
             p=c.execute("SELECT p.* FROM products p JOIN users u ON p.uid=u.id WHERE p.id=? AND p.hidden=0 AND p.paused=0 AND u.suspended=0 AND u.seller_status='approved'",(d.get("id"),)).fetchone()
             require(p and p["stock"]>0 and p["uid"]!=uid,"Unavailable or your own product")
             require(not c.execute("SELECT 1 FROM product_variants WHERE pid=?",(p["id"],)).fetchone(),"Choose a variation using the cart.",409)
             require(d.get("expected_price",p["price"])==p["price"],"Price changed. Refresh the marketplace before purchasing.",409)
+            limit_demo_checkout(c,uid,now)
             c.execute("UPDATE products SET stock=stock-1,revision=revision+1 WHERE id=?",(p["id"],))
             commission=(p["price"]*5+50)//100
             ref=demo_ref("D-")
@@ -1817,6 +1934,7 @@ def route(path, post, d, session, device="Browser"):
             fingerprint=hashlib.sha256(json.dumps([lines,recipient,address,area]+([] if scenario=="success" else [scenario])+([] if code is None else [code,quoted])+([] if method=="legacy" else [method,region,delivery_quote,checkout_quote]),ensure_ascii=False).encode()).hexdigest()
             c.execute("BEGIN IMMEDIATE")
             require(c.execute("SELECT id FROM users WHERE id=? AND suspended=0",(uid,)).fetchone(),"Account unavailable",403)
+            active_session(c,uid,session)
             prior=c.execute("SELECT fingerprint,receipt FROM checkouts WHERE uid=? AND request_key=?",(uid,key)).fetchone()
             if prior:
                 require(hmac.compare_digest(prior["fingerprint"],fingerprint),"Checkout key already used with different details",409)
@@ -1832,6 +1950,7 @@ def route(path, post, d, session, device="Browser"):
             if method!="legacy":
                 require(delivery_quote==delivery_fee and checkout_quote==amount,
                         "Delivery charge or checkout total changed. Refresh your cart and review the new amount.",409)
+            limit_demo_checkout(c,uid,now)
             ref=demo_ref("D-")
             if scenario=="transfer":
                 # No stock reservation, sale, wallet balance or payment record until matched.
@@ -2155,6 +2274,41 @@ def owner_route(path,post,d,token):
         with db() as c:
             c.execute("BEGIN")
             return finance_csv(c,path.rsplit("/",1)[-1])
+    if path=="verification" and not post:
+        with db() as c:
+            c.execute("BEGIN")
+            return verification_overview(c)
+    if path=="verification/review" and post:
+        rid=positive_id(d.get("id"));decision=d.get("decision");note=clean(d.get("note"),400,5)
+        require(decision in ("reviewed","changes_requested") and d.get("demo_only") is True,"Invalid fictional verification review")
+        with db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            row=c.execute("SELECT * FROM verification_requests WHERE id=?",(rid,)).fetchone()
+            require(row,"Verification rehearsal unavailable",404)
+            approved_seller(c,row["uid"])
+            latest=verification_record(c,row["uid"])
+            require(latest and latest["id"]==rid and latest["status"]=="submitted" and not latest["profile_changed"],"Submission changed or already reviewed. Refresh the queue.",409)
+            now=int(time.time())
+            c.execute("UPDATE verification_requests SET status=?,decided_at=?,note=? WHERE id=?",(decision,now,note,rid))
+            account_update(c,row["uid"],"verification","Demo verification preparation "+("reviewed" if decision=="reviewed" else "requires changes")+". See Studio for the owner note. No real verification.",now)
+            owner_audit(c,"Fictional verification review",f"Account #{row['uid']} · submission #{rid} · {decision} · {note}")
+        return {"ok":True,"identity_verified":False,"commercial_enabled":False}
+    if path=="risk" and not post:
+        with db() as c:
+            c.execute("BEGIN")
+            return risk_overview(c,int(time.time()))
+    if path=="risk/review" and post:
+        uid=positive_id(d.get("uid"));signal=d.get("signal");fingerprint=d.get("fingerprint");decision=d.get("decision");note=clean(d.get("note"),400,5)
+        require(isinstance(signal,str) and signal in RISK_SIGNALS and isinstance(fingerprint,str) and re.fullmatch(r"[0-9a-f]{64}",fingerprint) and decision in ("reviewed","follow_up") and d.get("demo_only") is True,"Invalid review")
+        with db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            now=int(time.time())
+            current=next((x for x in risk_overview(c,now)["items"] if x["uid"]==uid and x["signal"]==signal and x["fingerprint"]==fingerprint),None)
+            require(current,"Signal changed or is no longer current. Refresh risk review.",409)
+            c.execute("""INSERT INTO risk_reviews(uid,signal,fingerprint,status,note,updated_at) VALUES(?,?,?,?,?,?)
+                ON CONFLICT(uid,signal,fingerprint) DO UPDATE SET status=excluded.status,note=excluded.note,updated_at=excluded.updated_at""",(uid,signal,fingerprint,decision,note,now))
+            owner_audit(c,"Demo risk review",f"Account #{uid} · {signal} · {decision} · {note}")
+        return {"ok":True,"automatic_restrictions":False}
     if path=="launch" and not post:
         with db() as c:
             c.execute("BEGIN")
@@ -2402,5 +2556,5 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(500,{"error":"Server error. Try again."})
 if __name__=="__main__":
     port=int(os.environ.get("PORT","8000"))
-    print(f"VYRO LIVE 29.0 private test listening on {port}",flush=True)
+    print(f"VYRO LIVE 30.0 private test listening on {port}",flush=True)
     ThreadingHTTPServer(("0.0.0.0",port),Handler).serve_forever()

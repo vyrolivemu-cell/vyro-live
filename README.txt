@@ -1,3 +1,120 @@
+VYRO LIVE 30.0 — Commercial Launch Preparation
+23 December 2026 | PRIVATE TEST ONLY | Mauritius and Rodrigues · MUR
+
+UPGRADE FROM V29
+1. End active broadcasts. Securely back up the existing SQLite test database;
+   record its Database ID, prior order count, balances and inventory. Preserve
+   the current Render service, persistent disk, VYRO_DB and all environment
+   variables, including preview access, owner access and streaming credentials.
+   Never upload your database, passwords, API keys, bank details or secrets.
+2. Extract this ZIP into a new VYRO30 folder. Upload all 16 root files (not the
+   enclosing folder) to the existing GitHub repository:
+   https://github.com/vyrolivemu-cell/vyro-live/upload/main
+   Commit message: VYRO LIVE 30.0 upgrade
+3. Wait for Render deployment, then refresh (Ctrl+F5 on laptop):
+   https://vyro-live-2lvj.onrender.com/?v=30
+   https://vyro-live-2lvj.onrender.com/owner?v=30
+   Both should display 30.0. Compare existing database ID and records.
+   Stop if they unexpectedly differ. Schema changes are additive. No new
+   environment variables or external service connections are required.
+
+WHAT'S NEW
+1. SELLER VERIFICATION PREPARATION (fictional)
+   Studio > Seller verification preparation > Prepare verification. An
+   approved demo seller confirms six fictional preparation items: identity,
+   business eligibility, fulfilment, returns, settlement and product conduct.
+   No identity number, registration document, card/bank data or actual KYC
+   evidence is collected. Owner > Verification sees the latest submissions,
+   records a review or requests changes with a note shown to the seller.
+   Changed shop name, description or island requires a fresh submission.
+   The owner can review only the current pending submission from an active
+   approved seller. Earlier submission records remain in the database.
+   Review does NOT verify a real person or company, award a public verified
+   badge, approve selling or enable real payments. Earlier seller launch
+   rehearsal and existing approval remain separate and unchanged.
+
+2. DEMO RISK REVIEW & CHECKOUT BURST PROTECTION
+   Owner > Risk review shows per-account groups of observable demo events:
+   three or more simulated payment declines in seven days, open order cases
+   (seller), pending reports, two or more strikes not overturned, and demo
+   transfer exceptions in seven days. These signals are NOT fraud findings
+   or a reliability score. The owner may record a review or follow-up note.
+   Review applies to the displayed count/latest record; a changed signal
+   requires a fresh review. Resolved signals disappear from the current view;
+   saved reviews and the owner audit log are retained. Latest 250 review
+   groups displayed; queue counts include all currently computed signals.
+   Formal account restrictions remain separately owner-controlled. No
+   automated strike, ban, suspension, order change or payout hold is created
+   by the risk review. Existing support-case and payout safeguards remain.
+   New valid simulated checkout attempts (including the legacy buy route)
+   are limited to 30 per account per rolling five minutes. Exact retries
+   of already recorded checkouts return their previous receipt and do not
+   consume a new attempt. After the window expires the buyer may continue;
+   the temporary limit does not change their account status. The limiter
+   applies to recorded attempts from V30, not rejected malformed requests.
+   This is a basic preview throttle, not production fraud prevention.
+   Buyer protection information is accessible from checkout and Help.
+
+3. MCB PAYMENT GATEWAY PREPARATION
+   Owner > Launch readiness now groups 20 review items (8 existing plus 12
+   new). MCB is the proposed bank. The existing SO HIGH FASHION LTD account
+   was reported by the owner; this is NOT independently verified.
+   The MCB group records discussion, marketplace approval requirements,
+   sandbox access, hosted checkout/callback planning, reconciliation/refund
+   testing, and operational sign-off. These are preparation notes, not
+   integration or proof of MCB support. No credentials or actual gateway
+   endpoints are implemented. Do not collect or process real payments.
+   Verify with MCB whether it supports the proposed multi-seller model,
+   onboarding, split/settlement, refunds and contractual responsibilities.
+   Real payment integration must be separately designed using authorised
+   provider documentation, sandbox credentials, approved merchant model and
+   independently tested before activation. Even recording all 20 reviews
+   cannot enable commercial operation.
+
+4. MOBILE & CONTROLLED PILOT
+   Account > VYRO on your phone has Android and iPhone home-screen install
+   guidance. The existing internet-only web app and private protection are
+   retained. Owner > Launch readiness includes Android and iPhone device
+   checks, native-store readiness, Mauritius/Rodrigues fulfilment, customer
+   support and controlled pilot. No signed native Android/iOS packages,
+   Play Store or App Store submission, push notifications or real app store
+   approval. Install availability depends on the browser/device.
+
+FIRST PRIVATE TEST
+- Keep both owner and fictional seller signed in separately.
+- Seller > Studio > Prepare verification, tick the six fictional checks and
+  confirmation, then submit. Owner > Verification > Record preparation
+  review, give a fictional reason. Seller refreshes and sees review status.
+  Try request changes and resubmission using another test account if desired.
+- Owner > Risk review: if no signals, no further action is needed. To test a
+  new signal, use a separate fictitious buyer and select Declined demo
+  checkout three times, with fresh checkout attempts. Refresh risk review,
+  mark follow-up/reviewed. Check buyer account is still active. Do not
+  create actual payment attempts. Existing test data may contain signals.
+- Owner > Launch readiness: verify the MCB and mobile/pilot groups. Record
+  factual, non-sensitive status notes only (e.g. "MCB appointment pending").
+  Do not mark external reviews completed unless you actually reviewed them.
+- Test installation and the V29 Mauritius/Rodrigues delivery flow on phone
+  and laptop with fictional accounts. No real payments, couriers or orders.
+- Before public commercial launch: confirm the business activity and
+  contracts, bank/payment provider approval, secure real seller verification,
+  legal/privacy/customer policy review, actual delivery agreements, security,
+  backups, real device/media load tests and support staffing.
+
+TEST STATUS
+Local automated V29-to-V30 migration and persistence tests passed: commercial
+lock, verification attestation/permissions/resubmission/stale profile,
+risk review/stale signals, temporary checkout throttle/idempotency expiry.
+Previous demo finance, payment, transfer, order, variant/gallery, moderation,
+inter-island delivery, live signalling and mock UI regression tests passed.
+No actual MCB gateway or production infrastructure, native app, live
+internet media, physical phone or deployed device UI was tested here.
+Database retention still depends on persistent storage. The preview is not
+production-ready or a guarantee against fraud. Keep private access enabled.
+
+--- HISTORICAL NOTES FROM V29 AND EARLIER ---
+The following instructions are historical. Follow V30 instructions above.
+
 VYRO LIVE 29.0 — Mauritius & Rodrigues / Seller Protection
 23 December 2026 | PRIVATE TEST ONLY | Mauritian rupees (MUR)
 

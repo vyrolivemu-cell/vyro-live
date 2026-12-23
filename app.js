@@ -12,13 +12,13 @@ let shopDirectory=[],activeShop=null,shopState=null,shopRequest=0,categoryReques
 let cart=[],pendingCheckout=null,cartLoaded=false;
 let promoQuote=null,savedState=null,featuredState=null,sharedProduct=null,eventRequest=0;
 let deliveryRates=[],deliveryRateRequest=0;
-let reportTarget=null,appealEmail="",moderationEpoch=0;
+let reportTarget=null,appealEmail="",moderationEpoch=0,verificationState=null;
 let catalogueState=null,catalogueIndex=0,catalogueRequest=0,catalogueTimer=null;
 let variantProduct=null,variantDraft=[],galleryProduct=null,galleryPhoto="",galleryBusy=false,galleryVersion=0;
 let token="",me=null,products=[],myProducts=[],orders=[],filter="all",page="discover",photo="",photoBusy=false,photoVersion=0,pending=new Set();
 try{token=sessionStorage.getItem("vyro10-session")||""}catch{}
 function setToken(t){
- if(token!==t){clearModeration();catalogueRequest++;catalogueState=null;catalogueIndex=0;variantProduct=null;variantDraft=[];galleryProduct=null;galleryPhoto="";galleryVersion++;for(const id of ["variantDialog","galleryDialog"])if($(id).open)$(id).close();deliveryRates=[];deliveryRateRequest++;$("deliveryMethod").value="";resetDistricts();promoQuote=null;savedState=null;featuredState=null;sharedProduct=null;$("cartPromoCode").value="";$("savedProducts").replaceChildren();$("savedShops").replaceChildren();$("myEvents").replaceChildren();$("myPromos").replaceChildren();caseOrder=null;if($("caseDialog").open)$("caseDialog").close();$("caseNote").value="";paymentHistory=[];transferState=[];sellerFinance=null;if(typeof VyroFinance!=="undefined")VyroFinance.clearPrint();$("transferList").replaceChildren();$("sellerFinanceReport").replaceChildren();$("sellerFinanceCsv").disabled=true;$("sellerFinancePrint").disabled=true;walletState=null;pendingPayout=null;status("payoutStatus","");try{sessionStorage.removeItem("vyro18-payout")}catch{};clearRecovery();clearSecurity();clearLaunchViews();accountUpdates={items:[],unread:0};activeShop=null;shopState=null;shopDirectory=[];categoryProducts=null;cart=[];pendingCheckout=null;cartLoaded=false;sellerStats=null;notificationState={items:[],unread:0};stockProduct=null;reviewOrder=null;try{sessionStorage.removeItem("vyro12-cart")}catch{}}
+ if(token!==t){clearVerification();clearModeration();catalogueRequest++;catalogueState=null;catalogueIndex=0;variantProduct=null;variantDraft=[];galleryProduct=null;galleryPhoto="";galleryVersion++;for(const id of ["variantDialog","galleryDialog"])if($(id).open)$(id).close();deliveryRates=[];deliveryRateRequest++;$("deliveryMethod").value="";resetDistricts();promoQuote=null;savedState=null;featuredState=null;sharedProduct=null;$("cartPromoCode").value="";$("savedProducts").replaceChildren();$("savedShops").replaceChildren();$("myEvents").replaceChildren();$("myPromos").replaceChildren();caseOrder=null;if($("caseDialog").open)$("caseDialog").close();$("caseNote").value="";paymentHistory=[];transferState=[];sellerFinance=null;if(typeof VyroFinance!=="undefined")VyroFinance.clearPrint();$("transferList").replaceChildren();$("sellerFinanceReport").replaceChildren();$("sellerFinanceCsv").disabled=true;$("sellerFinancePrint").disabled=true;walletState=null;pendingPayout=null;status("payoutStatus","");try{sessionStorage.removeItem("vyro18-payout")}catch{};clearRecovery();clearSecurity();clearLaunchViews();accountUpdates={items:[],unread:0};activeShop=null;shopState=null;shopDirectory=[];categoryProducts=null;cart=[];pendingCheckout=null;cartLoaded=false;sellerStats=null;notificationState={items:[],unread:0};stockProduct=null;reviewOrder=null;try{sessionStorage.removeItem("vyro12-cart")}catch{}}
  token=t;try{if(t)sessionStorage.setItem("vyro10-session",t);else sessionStorage.removeItem("vyro10-session")}catch{}
 }
 function restoreCart(){
@@ -56,7 +56,7 @@ function navigate(destination,sharedId=null){
  page=destination;
  for(const section of document.querySelectorAll(".view"))section.hidden=section.id!==destination;
  for(const b of document.querySelectorAll("[data-nav]")){if(b.dataset.nav===destination)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current")}
- $("desktopTitle").textContent={discover:"Explore",live:"Live",studio:"Studio",orders:"Orders",account:"Account",cart:"Cart",notifications:"Updates",shops:"Shops",storefront:"Shop",payments:"Payment history",transfers:"Demo bank transfers",finance:"Seller statement",wallet:"Demo earnings & payouts",help:"Help centre",rehearsal:"Seller launch rehearsal",events:"Upcoming live shows",saved:"Saved & followed",growth:"Grow your shop"}[destination];
+ $("desktopTitle").textContent={discover:"Explore",live:"Live",studio:"Studio",orders:"Orders",account:"Account",cart:"Cart",notifications:"Updates",shops:"Shops",storefront:"Shop",payments:"Payment history",transfers:"Demo bank transfers",finance:"Seller statement",wallet:"Demo earnings & payouts",help:"Help centre",rehearsal:"Seller launch rehearsal",verification:"Seller verification preparation",events:"Upcoming live shows",saved:"Saved & followed",growth:"Grow your shop"}[destination];
  if(destination==="events")loadEvents().catch(e=>notice(e.message,true));
  if(destination==="saved")loadSaved().catch(e=>notice(e.message,true));
  if(destination==="growth")loadGrowth().catch(e=>notice(e.message,true));
@@ -73,6 +73,7 @@ function navigate(destination,sharedId=null){
  if(destination==="account"&&me)loadSessions().catch(e=>status("securityStatus",e.message,true));
  if(destination==="help"){renderSupport();if(me)loadSupport().catch(e=>status("supportStatus",e.message,true))}
  if(destination==="rehearsal"){renderRehearsal();if(me?.seller_status==="approved")loadRehearsal().catch(e=>status("rehearsalStatus",e.message,true))}
+ if(destination==="verification"){renderVerification();if(me?.seller_status==="approved")loadVerification().catch(e=>status("verificationStatus",e.message,true))}
  if(destination==="notifications")loadNotifications().catch(e=>notice(e.message,true));
  window.scrollTo({top:0,behavior:"instant"})
 }
@@ -801,8 +802,9 @@ function renderNotifications(){
  else if(!accountUpdates.items.length)accountTarget.append(empty("No account updates yet."));
  else for(const n of accountUpdates.items){
   const row=node("article","update-item"+(!n.read_at?" unread":"")),info=node("div");
-  info.append(node("strong","",({security:"Security",seller:"Seller access",payout:"Demo payout",support:"Help centre",rehearsal:"Seller checklist",transfer:"Demo bank transfer",moderation:"Account moderation"})[n.kind]||"Account update"),node("p","",n.message),node("p","muted",orderDate(n.created_at)));
+  info.append(node("strong","",({security:"Security",seller:"Seller access",payout:"Demo payout",support:"Help centre",rehearsal:"Seller checklist",verification:"Verification preparation",transfer:"Demo bank transfer",moderation:"Account moderation"})[n.kind]||"Account update"),node("p","",n.message),node("p","muted",orderDate(n.created_at)));
   const actions=node("div","update-actions");
+  if(n.kind==="verification")actions.append(button("Open verification","secondary",()=>navigate("verification")));
   if(n.kind==="moderation")actions.append(button("View decisions","secondary",()=>{navigate("account");$("moderationPanel").scrollIntoView({block:"start"})}));
   if(n.kind==="transfer")actions.append(button("Open demo transfers","secondary",()=>navigate("transfers")));
   if(n.kind==="support"||n.kind==="rehearsal")actions.append(button(n.kind==="support"?"Open Help":"Open checklist","secondary",()=>navigate(n.kind==="support"?"help":"rehearsal")));
@@ -928,7 +930,33 @@ function setupInstall(){
   catch{status("installStatus","Use your browser menu to install, if available.")}
  };
 }
+const verificationKeys={identity:"verifyIdentity",business:"verifyBusiness",fulfilment:"verifyFulfilment",returns:"verifyReturns",settlement:"verifySettlement",conduct:"verifyConduct"};
+function clearVerification(){
+ verificationState=null;$("verificationState").replaceChildren();$("verificationForm").hidden=true;for(const id of [...Object.values(verificationKeys),"verificationDemo"])$(id).checked=false;status("verificationStatus","")
+}
+function renderVerification(){
+ const target=$("verificationState");target.replaceChildren();$("verificationForm").hidden=true;
+ if(me?.seller_status!=="approved"){target.append(empty("Approved preview seller access is required."));return}
+ const r=verificationState;
+ if(r){
+  target.append(node("h2","",r.profile_changed?"Profile changed — resubmit":({submitted:"Awaiting owner review",reviewed:"Preparation reviewed",changes_requested:"Changes requested"})[r.status]));
+  target.append(node("p","muted",r.shop+" · "+r.island+" · submission #"+r.id+" · "+orderDate(r.submitted_at)));
+  if(r.note)target.append(node("p","",r.note));
+  if(!r.profile_changed&&r.status!=="changes_requested")return;
+  $("verificationType").value=r.merchant_type;
+ }else target.append(node("h2","","Prepare a fictional submission"));
+ $("verificationForm").hidden=false;
+}
+async function loadVerification(){
+ if(me?.seller_status!=="approved")return;
+ const session=token,r=await api("seller/verification");if(session===token){verificationState=r.request;renderVerification()}
+}
 function bind(){
+ $("verificationRefresh").onclick=()=>task("verification",loadVerification,"verificationStatus","Verification preparation refreshed.");
+ $("verificationForm").onsubmit=e=>{e.preventDefault();task("verification",async()=>{
+  requireAccount();const session=token;await api("seller/verification",{merchant_type:$("verificationType").value,checks:Object.keys(verificationKeys).filter(k=>$(verificationKeys[k]).checked),demo_only:$("verificationDemo").checked});
+  if(session===token){$("verificationForm").reset();await Promise.all([loadVerification(),loadNotifications()])}
+ },"verificationStatus","Fictional verification preparation submitted.")};
  $("moderationAccess").onsubmit=e=>{e.preventDefault();viewDecisions()};
  $("appealForm").onsubmit=e=>{e.preventDefault();submitAppeal()};
  $("moderationEmail").oninput=()=>{moderationEpoch++;appealEmail="";$("moderationHistory").replaceChildren();$("appealForm").hidden=true;$("appealPassword").value="";$("appealMessage").value="";$("appealDemo").checked=false;status("moderationStatus","")};

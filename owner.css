@@ -16,3 +16,9 @@
 .launch-payment {margin-top:18px}
 .owner-launch-actions {display:flex;flex-wrap:wrap;gap:8px}
 @media(max-width:720px){.launch-grid{grid-template-columns:minmax(0,1fr)}}
+
+.launch-group{margin-top:26px}
+.launch-group>h3{margin-bottom:4px}
+#ownerRiskSignals .launch-card>strong{display:block;margin:8px 0;line-height:1.4}
+#ownerRiskSignals .launch-card form,#ownerVerificationRequests .launch-card form{display:grid;gap:10px;margin:12px 0}
+#ownerRiskSignals .launch-card>button{margin-top:6px}

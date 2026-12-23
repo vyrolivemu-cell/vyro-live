@@ -1,7 +1,7 @@
 "use strict";
 const $=id=>document.getElementById(id);
 let ownerToken="",snapshot=null,launchSnapshot=null,busy=false;
-let transferOverview=null,ownerFinance=null,ownerEstimate=null,deliveryMonitor=null,moderationData=null;
+let transferOverview=null,ownerFinance=null,ownerEstimate=null,deliveryMonitor=null,moderationData=null,verificationData=null,riskData=null;
 const fmt=new Intl.NumberFormat("en-MU",{minimumFractionDigits:2,maximumFractionDigits:2});
 const money=n=>"Rs "+fmt.format(Number(n||0)/100);
 const number=n=>Number(n||0).toLocaleString("en-MU");
@@ -10,6 +10,7 @@ function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className
 function label(text,cls=""){return el("span","pill "+cls,text)}
 function msg(text,error=false){const e=$("ownerNotice");e.textContent=text;e.classList.toggle("error",error);e.hidden=!text}
 function showGate(message=""){
+ verificationData=null;riskData=null;for(const id of ["ownerVerificationRequests","ownerRiskSignals","ownerMcbChecks","ownerMobileChecks"])$(id).replaceChildren();for(const id of ["verificationPending","riskTotal","riskUnreviewed","riskFollowUp"])txt(id,"0");txt("riskLimit","");
  moderationData=null;$("moderationActionForm").reset();for(const id of ["moderationReports","moderationAppeals","moderationActions"])$(id).replaceChildren();txt("moderationPending","0");
  deliveryMonitor=null;for(const id of ["deliveryMonitorSummary","ownerDeliveryRates","ownerDeliveryOrders","ownerDeliveryRegion"])$(id).replaceChildren();$("ownerDeliveryFee").value="";
  ownerToken="";snapshot=null;launchSnapshot=null;transferOverview=null;ownerFinance=null;clearEstimate();$("estimateRate").value="0";$("estimateFixed").value="0";$("estimateExpenses").value="0";$("ownerFinanceSeller").value="";if(typeof VyroFinance!=="undefined")VyroFinance.clearPrint();
@@ -228,7 +229,7 @@ function renderLaunch(){
  if(!launchSnapshot)return;
  txt("launchReviewed",launchSnapshot.reviewed+" / "+launchSnapshot.checks.length);
  txt("ownerSupportCount",number(launchSnapshot.support_open));txt("ownerRehearsalCount",number(launchSnapshot.seller_submitted));
- const checks=$("ownerLaunchChecks");checks.replaceChildren();
+ const checks=$("ownerLaunchChecks"),mcb=$("ownerMcbChecks"),mobile=$("ownerMobileChecks");checks.replaceChildren();mcb.replaceChildren();mobile.replaceChildren();
  for(const c of launchSnapshot.checks){
   const card=el("article","launch-card"),form=el("form");
   card.append(el("h3","",c.title),el("p","muted",c.description));
@@ -238,7 +239,7 @@ function renderLaunch(){
   form.append(fieldLabel("Review status",select),fieldLabel("Non-sensitive notes",note),save);
   form.onsubmit=e=>{e.preventDefault();if(select.value==="reviewed"&&note.value.trim().length<3){msg("Record a short review note first.",true);return}run(async()=>{await api("launch/check",{key:c.key,status:select.value,note:note.value.trim(),demo_only:true});await refresh()},"Checklist entry saved. Launch remains disabled.")};
   if(c.updated_at)card.append(el("small","muted","Last updated "+date(c.updated_at)));
-  card.append(form);checks.append(card)
+  card.append(form);(c.key.startsWith("mcb_")?mcb:c.key.startsWith("mobile_")||["delivery_regions","trust_operations","pilot"].includes(c.key)?mobile:checks).append(card)
  }
  const tickets=$("ownerSupportTickets");tickets.replaceChildren();
  if(!launchSnapshot.tickets.length)tickets.append(el("div","empty","No demo support tickets yet."));
@@ -341,7 +342,7 @@ async function unlock(){
 function switchTab(id){
  for(const x of document.querySelectorAll(".manage-section"))x.hidden=x.id!==id;
  for(const b of document.querySelectorAll("[data-section]")){if(b.dataset.section===id)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current")}
- if(id==="moderation")run(fetchModeration);if(id==="reconcile")run(fetchTransfers);if(id==="finance")run(loadOwnerFinance);if(id==="deliveries")run(fetchDeliveries);
+ if(id==="verification")run(fetchVerification);if(id==="risk")run(fetchRisk);if(id==="moderation")run(fetchModeration);if(id==="reconcile")run(fetchTransfers);if(id==="finance")run(loadOwnerFinance);if(id==="deliveries")run(fetchDeliveries);
 }
 async function csvExport(payments=false){
  await run(async()=>{
@@ -351,6 +352,7 @@ async function csvExport(payments=false){
  },"Demo transaction CSV prepared.")
 }
 document.addEventListener("DOMContentLoaded",async()=>{
+ $("refreshVerification").onclick=()=>run(fetchVerification,"Verification queue refreshed.");$("refreshRisk").onclick=()=>run(fetchRisk,"Risk signals refreshed.");$("riskFilter").onchange=renderRisk;
  $("refreshModeration").onclick=()=>run(fetchModeration,"Moderation refreshed.");
  $("moderationActionForm").onsubmit=e=>{e.preventDefault();const id=Number($("moderationUid").value),decision=$("moderationAction").value,reason=$("moderationReason").value.trim();if(!confirm("Record "+decision+" for account #"+id+"? "+(["ban","suspend"].includes(decision)?"This ends sessions and live activity without deleting orders.":"This decision will be visible to the account.")))return;run(async()=>{await api("moderation/action",{id,action:decision,reason});$("moderationReason").value="";await refresh()},"Owner decision recorded.")};
  $("refreshDeliveries").onclick=()=>run(fetchDeliveries,"Delivery dashboard refreshed.");
@@ -409,4 +411,48 @@ function renderModeration(){
  });
  table("moderationAppeals",["Appeal","Date (MU)","Account","Decision","Appeal explanation","State","Decision note","Actions"],appealRows,"No account appeals.");
  table("moderationActions",["Decision","Date (MU)","Account","Action","Reason"],actions.map(a=>["#"+a.id,date(a.created_at),longText(a.shop+" #"+a.uid),label(moderationLabels[a.action],["ban","suspend"].includes(a.action)?"red":"green"),longText(a.reason)]),"No recorded owner decisions.")
+}
+
+async function fetchVerification(){
+ const session=ownerToken,data=await api("verification");if(session===ownerToken){verificationData=data;renderVerificationQueue()}
+}
+function renderVerificationQueue(){
+ if(!verificationData)return;txt("verificationPending",number(verificationData.pending));const root=$("ownerVerificationRequests");root.replaceChildren();
+ if(!verificationData.items.length)root.append(el("div","empty","No verification preparation submitted."));
+ for(const r of verificationData.items){
+  const card=el("article","launch-card");
+  const name=r.profile_changed?"Profile changed · resubmission required":({submitted:"Awaiting review",reviewed:"Preparation reviewed",changes_requested:"Changes requested"})[r.status];
+  card.append(el("h3","","#"+r.id+" · "+r.shop),el("p","muted","Account #"+r.uid+" · "+r.island+" · "+r.merchant_type+" · "+date(r.submitted_at)),label(name,r.status==="reviewed"&&!r.profile_changed?"green":"amber"));
+  card.append(el("p","muted","Seller affirmed six fictional preparation items. No evidence or documents collected."));
+  if(r.note)card.append(el("p","",r.note));
+  if(r.status==="submitted"&&!r.profile_changed&&!r.suspended&&r.seller_status==="approved"){
+   const form=el("form"),note=el("textarea");note.rows=3;note.required=true;note.minLength=5;note.maxLength=400;note.placeholder="Fictional review reason";
+   const choose=makeSelect([["reviewed","Record preparation review"],["changes_requested","Request changes"]],"reviewed");
+   const submit=el("button","primary","Record review");submit.type="submit";
+   form.append(fieldLabel("Decision",choose),fieldLabel("Note shown to seller",note),submit);
+   form.onsubmit=e=>{e.preventDefault();run(async()=>{await api("verification/review",{id:r.id,decision:choose.value,note:note.value.trim(),demo_only:true});await fetchVerification()},"Preparation review recorded. No real identity verified.")};card.append(form);
+  }
+  root.append(card)
+ }
+}
+async function fetchRisk(){
+ const session=ownerToken,data=await api("risk");if(session===ownerToken){riskData=data;renderRisk()}
+}
+function renderRisk(){
+ if(!riskData)return;
+ txt("riskTotal",number(riskData.total));txt("riskUnreviewed",number(riskData.unreviewed));txt("riskFollowUp",number(riskData.follow_up));
+ txt("riskLimit",riskData.total>riskData.items.length?"Showing first "+riskData.items.length+" current signals. Review ongoing cases separately.":"Current signals only. A changed signal requires a fresh review.");
+ const root=$("ownerRiskSignals"),filter=$("riskFilter").value||"all";root.replaceChildren();
+ const items=riskData.items.filter(r=>filter==="all"||r.status===filter);
+ if(!items.length)root.append(el("div","empty","No matching demo risk signals."));
+ for(const r of items){
+  const card=el("article","launch-card");
+  card.append(el("h3","",r.shop+" #"+r.uid),el("p","muted",r.island+" · Account "+r.moderation_state),el("strong","",r.description+" · "+r.count),label(({unreviewed:"Unreviewed",follow_up:"Follow-up",reviewed:"Reviewed"})[r.status],r.status==="reviewed"?"green":"amber"));
+  if(r.note)card.append(el("p","",r.note+" · "+date(r.updated_at)));
+  const form=el("form"),note=el("textarea");note.rows=2;note.required=true;note.minLength=5;note.maxLength=400;note.value=r.note||"";note.placeholder="Non-sensitive findings or follow-up";
+  const choose=makeSelect([["reviewed","Reviewed — no automatic action"],["follow_up","Needs follow-up"]],r.status==="follow_up"?"follow_up":"reviewed");
+  const submit=el("button","secondary","Save review");submit.type="submit";form.append(fieldLabel("Review status",choose),fieldLabel("Owner-only note",note),submit);
+  form.onsubmit=e=>{e.preventDefault();run(async()=>{await api("risk/review",{uid:r.uid,signal:r.signal,fingerprint:r.fingerprint,decision:choose.value,note:note.value.trim(),demo_only:true});await fetchRisk()},"Risk review saved. No account restriction applied.")};
+  card.append(form,action("Open account moderation",false,()=>selectModerationUser(r.uid,"warning")));root.append(card)
+ }
 }

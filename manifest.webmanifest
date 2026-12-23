@@ -2,7 +2,7 @@
   "id": "/",
   "name": "VYRO LIVE",
   "short_name": "VYRO LIVE",
-  "description": "Private preview of VYRO LIVE shopping in Mauritius",
+  "description": "Private preview of VYRO LIVE shopping in Mauritius and Rodrigues",
   "start_url": "/?app=1",
   "scope": "/",
   "display": "standalone",

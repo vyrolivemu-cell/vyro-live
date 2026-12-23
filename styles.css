@@ -149,3 +149,10 @@
 /* V29: clear shop geography and readable seller-protection decisions. */
 .island-tag{display:inline-block;margin:3px 6px;vertical-align:middle;padding:2px 8px;border-radius:8px;background:#29263a;color:#d6c9ff;font-size:12px;font-weight:600}
 .moderation-history{display:grid;gap:8px;margin:12px 0}.moderation-state{border:1px solid var(--line);padding:12px;border-radius:10px;font-weight:700}.moderation-record{border:1px solid var(--line);border-radius:12px;padding:13px;overflow-wrap:anywhere}.moderation-record p{margin:6px 0;white-space:pre-wrap}#moderationPanel{scroll-margin-top:90px}#sellerReportDialog textarea,#appealForm textarea{resize:vertical}
+
+/* V30 private commercial preparation */
+.checkout-safety{padding:14px 16px;margin:14px 0;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+.checkout-safety p{margin:6px 0 12px;line-height:1.5}
+#verification .panel form{display:grid;gap:14px}
+#verification .panel form[hidden]{display:none}
+#verification .panel .check-label{line-height:1.45}
