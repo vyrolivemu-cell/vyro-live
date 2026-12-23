@@ -1,4 +1,4 @@
-"""VYRO LIVE 30.0 — password-protected single-instance test service."""
+"""VYRO LIVE 31.0 — password-protected single-instance test service."""
 import csv, io, base64, hashlib, hmac, json, os, secrets, sqlite3, threading, time
 from contextlib import contextmanager
 from pathlib import Path
@@ -307,6 +307,23 @@ with db() as c:
         status TEXT NOT NULL CHECK(status IN ('reviewed','follow_up')),
         note TEXT NOT NULL, updated_at INTEGER NOT NULL,
         PRIMARY KEY(uid,signal,fingerprint));
+    """)
+    # V31: opt-in invite requirement; existing accounts and orders are untouched.
+    c.executescript("""
+    CREATE TABLE IF NOT EXISTS beta_settings(
+        id INTEGER PRIMARY KEY CHECK(id=1), invite_required INTEGER NOT NULL DEFAULT 0 CHECK(invite_required IN (0,1)));
+    INSERT OR IGNORE INTO beta_settings(id,invite_required) VALUES(1,0);
+    CREATE TABLE IF NOT EXISTS beta_invites(
+        id INTEGER PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE,
+        label TEXT NOT NULL, intended_role TEXT NOT NULL CHECK(intended_role IN ('seller','buyer')),
+        created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+        used_by INTEGER UNIQUE REFERENCES users(id), used_at INTEGER, revoked_at INTEGER);
+    CREATE TABLE IF NOT EXISTS beta_feedback(
+        id INTEGER PRIMARY KEY, uid INTEGER NOT NULL REFERENCES users(id),
+        device TEXT NOT NULL, app_mode TEXT NOT NULL, feature TEXT NOT NULL,
+        outcome TEXT NOT NULL, note TEXT NOT NULL, created_at INTEGER NOT NULL, reviewed_at INTEGER);
+    CREATE INDEX IF NOT EXISTS beta_feedback_user ON beta_feedback(uid,created_at);
+    CREATE INDEX IF NOT EXISTS beta_feedback_queue ON beta_feedback(reviewed_at,id);
     """)
     # Migration only: older suspensions keep their restriction and may be appealed.
     c.execute("""INSERT INTO moderation_actions(uid,action,reason,created_at)
@@ -1429,12 +1446,38 @@ def moderation_overview(c):
     return {"actions":actions,"appeals":appeals,"reports":reports,
             "pending":c.execute("SELECT (SELECT COUNT(*) FROM seller_reports WHERE status='pending')+(SELECT COUNT(*) FROM moderation_appeals WHERE status='pending')").fetchone()[0]}
 
+BETA_FEATURES=("Installation","Sign-in","Camera and microphone","Live viewing and comments",
+               "Product listings","Cart and demo checkout","Order tracking","Other")
+BETA_OUTCOMES=("passed","problem")
+BETA_MODES=("browser","home_screen","unknown")
+
+def beta_required(c):
+    return bool(c.execute("SELECT invite_required FROM beta_settings WHERE id=1").fetchone()[0])
+
+def beta_invite_status(r,now):
+    return "used" if r["used_by"] is not None else "revoked" if r["revoked_at"] is not None else "expired" if r["expires_at"]<=now else "available"
+
+def beta_overview(c,now):
+    invites=[dict(r) for r in c.execute("""SELECT id,label,intended_role,created_at,expires_at,used_by,used_at,revoked_at
+        FROM beta_invites ORDER BY CASE WHEN used_by IS NULL AND revoked_at IS NULL AND expires_at>? THEN 0 ELSE 1 END,id DESC LIMIT 250""",(now,))]
+    for r in invites:r["status"]=beta_invite_status(r,now)
+    feedback=[dict(r) for r in c.execute("""SELECT f.*,COALESCE(i.label,'Existing / non-invited tester') AS tester_label
+        FROM beta_feedback f LEFT JOIN beta_invites i ON i.used_by=f.uid
+        ORDER BY f.reviewed_at IS NOT NULL,f.id DESC LIMIT 250""")]
+    return {"invite_required":beta_required(c),"active_invites":c.execute("""SELECT COUNT(*) FROM beta_invites
+        WHERE used_by IS NULL AND revoked_at IS NULL AND expires_at>?""",(now,)).fetchone()[0],
+        "joined":c.execute("SELECT COUNT(*) FROM beta_invites WHERE used_by IS NOT NULL").fetchone()[0],
+        "pending_feedback":c.execute("SELECT COUNT(*) FROM beta_feedback WHERE reviewed_at IS NULL").fetchone()[0],
+        "invites":invites,"feedback":feedback,"demo_only":True}
+
 def route(path, post, d, session, device="Browser"):
     session=session_digest(session)
     with db() as c:
         now=int(time.time())
         u=c.execute("SELECT s.uid FROM sessions s JOIN users u ON u.id=s.uid WHERE s.token=? AND s.expires>? AND u.suspended=0",(session,now)).fetchone()
         uid=u["uid"] if u else 0
+        if path=="/api/beta/status" and not post:
+            return {"invite_required":beta_required(c),"demo_only":True}
         if path in ("/api/register","/api/login") and post:
             email=clean(d.get("email"),254).lower(); password=d.get("password")
             require("@" in email and not any(x.isspace() for x in email),"Enter a valid email address")
@@ -1443,8 +1486,19 @@ def route(path, post, d, session, device="Browser"):
             c.execute("BEGIN IMMEDIATE")
             if path.endswith("register"):
                 require(not c.execute("SELECT id FROM users WHERE email=?",(email,)).fetchone(),"Account already exists. Sign in instead.")
+                invite=None
+                code=d.get("invite_code","")
+                require(isinstance(code,str) and len(code)<=100,"Invalid invitation code")
+                code=code.strip()
+                if beta_required(c) or code:
+                    require(re.fullmatch(r"[A-Za-z0-9_-]{32}",code),"A valid private beta invitation is required.",403)
+                    require(d.get("demo_only") is True,"Confirm fictional private test details only.")
+                    invite=c.execute("SELECT * FROM beta_invites WHERE code_hash=?",(hashlib.sha256(code.encode()).hexdigest(),)).fetchone()
+                    require(invite and beta_invite_status(invite,now)=="available","Invitation unavailable, expired or already used. Ask the owner for a new one.",403)
                 salt=secrets.token_hex(16)
-                c.execute("INSERT INTO users(email,password,salt) VALUES(?,?,?)",(email,digest(password,salt),salt))
+                new_uid=c.execute("INSERT INTO users(email,password,salt) VALUES(?,?,?)",(email,digest(password,salt),salt)).lastrowid
+                if invite:
+                    c.execute("UPDATE beta_invites SET used_by=?,used_at=? WHERE id=?",(new_uid,now,invite["id"]))
             user=c.execute("SELECT * FROM users WHERE email=?",(email,)).fetchone()
             require(user and hmac.compare_digest(user["password"],digest(password,user["salt"])),"Incorrect email or password",401)
             require(not user["suspended"],"This account is "+("permanently banned" if user["moderation_state"]=="banned" else "suspended")+". Open Account decisions & appeals below sign-in.",403)
@@ -1537,6 +1591,18 @@ def route(path, post, d, session, device="Browser"):
             require(img,"Image not found",404)
             return ("image/jpeg",img["jpeg"])
         require(uid,"Sign in first",401)
+        if path=="/api/beta/feedback" and not post:
+            return {"items":[dict(r) for r in c.execute("SELECT id,device,app_mode,feature,outcome,note,created_at,reviewed_at FROM beta_feedback WHERE uid=? ORDER BY id DESC LIMIT 30",(uid,))]}
+        if path=="/api/beta/feedback" and post:
+            feature=d.get("feature");outcome=d.get("outcome");mode=d.get("app_mode")
+            require(feature in BETA_FEATURES and outcome in BETA_OUTCOMES and mode in BETA_MODES,"Choose a valid test result.")
+            require(d.get("demo_only") is True,"Confirm no personal or payment details.")
+            note=clean(d.get("note",""),400,5 if outcome=="problem" else 0)
+            c.execute("BEGIN IMMEDIATE");active_session(c,uid,session)
+            require(c.execute("SELECT COUNT(*) FROM beta_feedback WHERE uid=? AND created_at>?",(uid,now-86400)).fetchone()[0]<20,"Daily feedback limit reached.",429)
+            fid=c.execute("INSERT INTO beta_feedback(uid,device,app_mode,feature,outcome,note,created_at) VALUES(?,?,?,?,?,?,?)",
+                (uid,device,mode,feature,outcome,note,now)).lastrowid
+            return {"id":fid}
         if path=="/api/moderation/history" and not post:
             return moderation_history(c,uid)
         if path=="/api/moderation/report" and post:
@@ -2212,6 +2278,41 @@ def owner_route(path,post,d,token):
         with owner_lock: owner_sessions.pop(owner_token_key(token),None)
         return {"ok":True}
     if path=="overview" and not post: return owner_overview()
+    if path=="beta" and not post:
+        with db() as c:
+            c.execute("BEGIN")
+            return beta_overview(c,int(time.time()))
+    if path in ("beta/settings","beta/invite","beta/revoke","beta/review") and post:
+        require(d.get("demo_only") is True,"Confirm private beta use only.")
+        with db() as c:
+            c.execute("BEGIN IMMEDIATE")
+            now=int(time.time())
+            if path=="beta/settings":
+                required=d.get("invite_required")
+                require(type(required)==bool,"Invalid setting.")
+                c.execute("UPDATE beta_settings SET invite_required=? WHERE id=1",(int(required),))
+                owner_audit(c,"Beta registration setting","Invite required" if required else "Preview registration allowed")
+                return {"invite_required":required}
+            if path=="beta/invite":
+                label=clean(d.get("label"),60,2);role=d.get("intended_role")
+                require(role in ("seller","buyer"),"Choose a tester role.")
+                require(c.execute("SELECT COUNT(*) FROM beta_invites WHERE created_at>?",(now-86400,)).fetchone()[0]<30,"Daily invitation limit reached.",429)
+                require(c.execute("SELECT COUNT(*) FROM beta_invites WHERE used_by IS NULL AND revoked_at IS NULL AND expires_at>?",(now,)).fetchone()[0]<20,"Revoke unused invitations before creating more.",409)
+                code=secrets.token_urlsafe(24)
+                iid=c.execute("INSERT INTO beta_invites(code_hash,label,intended_role,created_at,expires_at) VALUES(?,?,?,?,?)",
+                    (hashlib.sha256(code.encode()).hexdigest(),label,role,now,now+7*86400)).lastrowid
+                owner_audit(c,"Created private beta invitation","Invitation #"+str(iid))
+                return {"id":iid,"code":code,"expires_at":now+7*86400}
+            iid=positive_id(d.get("id"))
+            if path=="beta/revoke":
+                require(c.execute("UPDATE beta_invites SET revoked_at=? WHERE id=? AND used_by IS NULL AND revoked_at IS NULL AND expires_at>?",(now,iid,now)).rowcount==1,
+                        "Only an unused, unexpired invitation can be revoked.",409)
+                owner_audit(c,"Revoked private beta invitation","Invitation #"+str(iid))
+            elif path=="beta/review":
+                require(c.execute("UPDATE beta_feedback SET reviewed_at=? WHERE id=? AND reviewed_at IS NULL",(now,iid)).rowcount==1,
+                        "Feedback unavailable or already reviewed.",409)
+                owner_audit(c,"Reviewed mobile beta feedback","Feedback #"+str(iid))
+            return {"ok":True}
     if path=="deliveries" and not post:
         with db() as c:
             c.execute("BEGIN")
@@ -2556,5 +2657,5 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(500,{"error":"Server error. Try again."})
 if __name__=="__main__":
     port=int(os.environ.get("PORT","8000"))
-    print(f"VYRO LIVE 30.0 private test listening on {port}",flush=True)
+    print(f"VYRO LIVE 31.0 private test listening on {port}",flush=True)
     ThreadingHTTPServer(("0.0.0.0",port),Handler).serve_forever()

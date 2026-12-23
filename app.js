@@ -18,7 +18,7 @@ let variantProduct=null,variantDraft=[],galleryProduct=null,galleryPhoto="",gall
 let token="",me=null,products=[],myProducts=[],orders=[],filter="all",page="discover",photo="",photoBusy=false,photoVersion=0,pending=new Set();
 try{token=sessionStorage.getItem("vyro10-session")||""}catch{}
 function setToken(t){
- if(token!==t){clearVerification();clearModeration();catalogueRequest++;catalogueState=null;catalogueIndex=0;variantProduct=null;variantDraft=[];galleryProduct=null;galleryPhoto="";galleryVersion++;for(const id of ["variantDialog","galleryDialog"])if($(id).open)$(id).close();deliveryRates=[];deliveryRateRequest++;$("deliveryMethod").value="";resetDistricts();promoQuote=null;savedState=null;featuredState=null;sharedProduct=null;$("cartPromoCode").value="";$("savedProducts").replaceChildren();$("savedShops").replaceChildren();$("myEvents").replaceChildren();$("myPromos").replaceChildren();caseOrder=null;if($("caseDialog").open)$("caseDialog").close();$("caseNote").value="";paymentHistory=[];transferState=[];sellerFinance=null;if(typeof VyroFinance!=="undefined")VyroFinance.clearPrint();$("transferList").replaceChildren();$("sellerFinanceReport").replaceChildren();$("sellerFinanceCsv").disabled=true;$("sellerFinancePrint").disabled=true;walletState=null;pendingPayout=null;status("payoutStatus","");try{sessionStorage.removeItem("vyro18-payout")}catch{};clearRecovery();clearSecurity();clearLaunchViews();accountUpdates={items:[],unread:0};activeShop=null;shopState=null;shopDirectory=[];categoryProducts=null;cart=[];pendingCheckout=null;cartLoaded=false;sellerStats=null;notificationState={items:[],unread:0};stockProduct=null;reviewOrder=null;try{sessionStorage.removeItem("vyro12-cart")}catch{}}
+ if(token!==t){clearBetaFeedback();clearVerification();clearModeration();catalogueRequest++;catalogueState=null;catalogueIndex=0;variantProduct=null;variantDraft=[];galleryProduct=null;galleryPhoto="";galleryVersion++;for(const id of ["variantDialog","galleryDialog"])if($(id).open)$(id).close();deliveryRates=[];deliveryRateRequest++;$("deliveryMethod").value="";resetDistricts();promoQuote=null;savedState=null;featuredState=null;sharedProduct=null;$("cartPromoCode").value="";$("savedProducts").replaceChildren();$("savedShops").replaceChildren();$("myEvents").replaceChildren();$("myPromos").replaceChildren();caseOrder=null;if($("caseDialog").open)$("caseDialog").close();$("caseNote").value="";paymentHistory=[];transferState=[];sellerFinance=null;if(typeof VyroFinance!=="undefined")VyroFinance.clearPrint();$("transferList").replaceChildren();$("sellerFinanceReport").replaceChildren();$("sellerFinanceCsv").disabled=true;$("sellerFinancePrint").disabled=true;walletState=null;pendingPayout=null;status("payoutStatus","");try{sessionStorage.removeItem("vyro18-payout")}catch{};clearRecovery();clearSecurity();clearLaunchViews();accountUpdates={items:[],unread:0};activeShop=null;shopState=null;shopDirectory=[];categoryProducts=null;cart=[];pendingCheckout=null;cartLoaded=false;sellerStats=null;notificationState={items:[],unread:0};stockProduct=null;reviewOrder=null;try{sessionStorage.removeItem("vyro12-cart")}catch{}}
  token=t;try{if(t)sessionStorage.setItem("vyro10-session",t);else sessionStorage.removeItem("vyro10-session")}catch{}
 }
 function restoreCart(){
@@ -52,7 +52,8 @@ async function task(key,fn,id="globalStatus",message="Done."){
 function requireAccount(){if(!me){navigate("account");throw Error("Sign in first.")}}
 function navigate(destination,sharedId=null){
  if(page==="studio"&&destination!=="studio"&&typeof exitStudioPreview==="function"&&!room)exitStudioPreview();
- if(page==="account"&&destination!=="account"){clearRecovery();clearSecurity();clearModeration()}
+ if(page==="account"&&destination!=="account"){clearRecovery();clearSecurity();clearModeration();clearBetaFeedback()}
+ if(destination==="account"){loadBetaStatus().catch(()=>{});if(me)loadBetaFeedback().catch(e=>status("betaFeedbackStatus",e.message,true))}
  page=destination;
  for(const section of document.querySelectorAll(".view"))section.hidden=section.id!==destination;
  for(const b of document.querySelectorAll("[data-nav]")){if(b.dataset.nav===destination)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current")}
@@ -646,6 +647,7 @@ async function requestDemoPayout(){
  finally{pending.delete("payout");renderWallet()}
 }
 function accountView(){
+ renderBetaAccess();
  $("accountState").textContent=me?"Signed in as "+me.email:"Create your free account";
  $("accountLabel").textContent=me?(me.display_name||me.shop):"Sign in";
  $("avatar").textContent=me?(me.display_name||me.shop).slice(0,1).toUpperCase():"V";
@@ -661,7 +663,9 @@ async function auth(mode){
  await task("auth",async()=>{
  const email=$("email").value.trim(),password=$("pw").value;$("moderationEmail").value=email;
  if(!$("email").checkValidity()||password.length<10)throw Error("Enter a valid email and a password of at least 10 characters.");
- const r=await api(mode,{email,password});setToken(r.token);$("pw").value="";
+ const data={email,password};
+ if(mode==="register"){data.invite_code=$("betaInviteCode").value.trim();data.demo_only=$("betaRegistrationDemo").checked;if((betaInviteRequired||data.invite_code)&&!data.demo_only)throw Error("Confirm fictional private test details only.")}
+ const r=await api(mode,data);setToken(r.token);$("pw").value="";$("betaInviteCode").value="";$("betaRegistrationDemo").checked=false;
  await loadAccount();navigate("discover");await openShared().catch(e=>notice(e.message,true));
  },"globalStatus",mode==="register"?"Account created. You are signed in.":"Signed in successfully.")
 }
@@ -918,6 +922,44 @@ async function resetLocalAccount(message){
  $("email").value=email;navigate("account");notice(message);
  loadProducts().catch(()=>{});
 }
+let betaInviteRequired=false;
+function betaAppMode(){
+ return window.matchMedia?.("(display-mode: standalone)").matches||navigator.standalone===true?"home_screen":"browser";
+}
+function renderBetaAccess(){
+ $("betaFeedbackGate").hidden=!!me;$("betaFeedbackContent").hidden=!me;
+}
+function clearBetaFeedback(){
+ $("betaFeedbackForm").reset();$("betaFeedbackList").replaceChildren();status("betaFeedbackStatus","");
+}
+async function loadBetaStatus(){
+ const r=await api("beta/status");betaInviteRequired=r.invite_required;
+ $("betaRegistrationNotice").textContent=r.invite_required?"New registrations require an invitation from the owner. Existing accounts can sign in without a code.":"Private test registration. Enter your beta invitation code if the owner supplied one.";
+}
+async function loadBetaFeedback(){
+ if(!me)return;
+ const session=token,data=await api("beta/feedback");if(session!==token||page!=="account")return;
+ const root=$("betaFeedbackList");root.replaceChildren();
+ if(!data.items.length)root.append(empty("No test results yet."));
+ for(const r of data.items){
+  const card=node("article","beta-result");card.append(node("strong","",r.feature+" · "+(r.outcome==="passed"?"Worked":"Problem found")),node("p","muted",r.device+" · "+orderDate(r.created_at)+" · "+(r.reviewed_at?"Reviewed by owner":"Sent to owner")));if(r.note)card.append(node("p","",r.note));root.append(card)
+ }
+}
+function setupBeta(){
+ $("betaInstallShortcut").onclick=()=>$("mobileBeta").scrollIntoView({block:"start",behavior:"smooth"});
+ const ua=navigator.userAgent||"";
+ const device=/Android/i.test(ua)?"Android":/iPhone|iPad/i.test(ua)?"iPhone / iPad":"Browser";
+ $("betaDevice").textContent=device+" · "+(betaAppMode()==="home_screen"?"Opened as a home-screen app":"Opened in browser");
+ $("betaFeedbackRefresh").onclick=()=>task("beta-feedback",loadBetaFeedback,"betaFeedbackStatus","Test results refreshed.");
+ $("betaFeedbackForm").onsubmit=e=>{
+  e.preventDefault();task("beta-feedback",async()=>{
+   requireAccount();const session=token;
+   await api("beta/feedback",{feature:$("betaFeature").value,outcome:$("betaOutcome").value,note:$("betaNote").value.trim(),app_mode:betaAppMode(),demo_only:$("betaFeedbackDemo").checked});
+   if(session===token){$("betaFeedbackForm").reset();await loadBetaFeedback()}
+  },"betaFeedbackStatus","Test result sent to the owner.")
+ };
+ loadBetaStatus().catch(()=>{});
+}
 function setupInstall(){
  if(typeof navigator==="undefined")return;
  if("serviceWorker" in navigator)navigator.serviceWorker.register("/sw.js").catch(()=>{});
@@ -1084,7 +1126,7 @@ function bind(){
  $("playVideo").onclick=()=>tryPlay();
 }
 document.addEventListener("DOMContentLoaded",async()=>{
- bind();setupInstall();accountView();await loadOrders();try{if(token){try{await loadAccount()}catch(e){if(e.status!==401)throw e;setToken("");me=null;accountView();await loadProducts()}}else await loadProducts();
+ bind();setupInstall();setupBeta();accountView();await loadOrders();try{if(token){try{await loadAccount()}catch(e){if(e.status!==401)throw e;setToken("");me=null;accountView();await loadProducts()}}else await loadProducts();
  await loadFeatured().catch(()=>{});await openShared();
  }catch(e){notice(e.message,true)}
 });

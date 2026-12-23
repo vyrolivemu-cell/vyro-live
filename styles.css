@@ -156,3 +156,17 @@
 #verification .panel form{display:grid;gap:14px}
 #verification .panel form[hidden]{display:none}
 #verification .panel .check-label{line-height:1.45}
+
+/* Mobile beta: readable cards and safe wrapping on narrow devices. */
+#mobileBeta details ol {padding-left:1.4rem;color:var(--muted)}
+#betaFeedbackList .beta-result{padding:12px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+#betaFeedbackList .beta-result:last-child{border-bottom:0}
+#betaFeedbackList .beta-result p{margin:5px 0}
+#betaRegistration{padding:12px 0}
+#betaNewCode{width:100%;font-family:monospace}
+#betaCodePanel{margin-top:14px;overflow-wrap:anywhere}
+#beta .launch-card{margin:12px 0}
+#beta .launch-lock button{margin-top:8px}
+
+.beta-install-shortcut{margin:0 0 16px;width:100%}
+#mobileBeta{scroll-margin-top:85px}

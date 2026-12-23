@@ -1,6 +1,6 @@
 "use strict";
 const $=id=>document.getElementById(id);
-let ownerToken="",snapshot=null,launchSnapshot=null,busy=false;
+let ownerToken="",snapshot=null,launchSnapshot=null,busy=false,betaData=null;
 let transferOverview=null,ownerFinance=null,ownerEstimate=null,deliveryMonitor=null,moderationData=null,verificationData=null,riskData=null;
 const fmt=new Intl.NumberFormat("en-MU",{minimumFractionDigits:2,maximumFractionDigits:2});
 const money=n=>"Rs "+fmt.format(Number(n||0)/100);
@@ -10,6 +10,7 @@ function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className
 function label(text,cls=""){return el("span","pill "+cls,text)}
 function msg(text,error=false){const e=$("ownerNotice");e.textContent=text;e.classList.toggle("error",error);e.hidden=!text}
 function showGate(message=""){
+ betaData=null;clearBetaCode();$("betaInviteForm").reset();$("betaInvites").replaceChildren();$("betaFeedbackQueue").replaceChildren();$("betaToggle").disabled=true;for(const id of ["betaActive","betaJoined","betaPending"])txt(id,"0");txt("betaSettingStatus","Checking registration setting…");
  verificationData=null;riskData=null;for(const id of ["ownerVerificationRequests","ownerRiskSignals","ownerMcbChecks","ownerMobileChecks"])$(id).replaceChildren();for(const id of ["verificationPending","riskTotal","riskUnreviewed","riskFollowUp"])txt(id,"0");txt("riskLimit","");
  moderationData=null;$("moderationActionForm").reset();for(const id of ["moderationReports","moderationAppeals","moderationActions"])$(id).replaceChildren();txt("moderationPending","0");
  deliveryMonitor=null;for(const id of ["deliveryMonitorSummary","ownerDeliveryRates","ownerDeliveryOrders","ownerDeliveryRegion"])$(id).replaceChildren();$("ownerDeliveryFee").value="";
@@ -328,7 +329,7 @@ async function calculateEstimate(){
 }
 async function refresh(){
  const session=ownerToken;const [overview,launch,md]=await Promise.all([api("overview"),api("launch"),api("moderation")]);
- if(session!==ownerToken)return;snapshot=overview;launchSnapshot=launch;moderationData=md;render();renderLaunch();renderModeration();if(!$("reconcile").hidden)await fetchTransfers();if(!$("finance").hidden)await loadOwnerFinance();if(!$("deliveries").hidden)await fetchDeliveries()
+ if(session!==ownerToken)return;snapshot=overview;launchSnapshot=launch;moderationData=md;render();renderLaunch();renderModeration();if(!$("reconcile").hidden)await fetchTransfers();if(!$("finance").hidden)await loadOwnerFinance();if(!$("deliveries").hidden)await fetchDeliveries();if(!$("beta").hidden)await fetchBeta()
 }
 async function unlock(){
  await run(async()=>{
@@ -340,9 +341,10 @@ async function unlock(){
  },"Owner dashboard unlocked.")
 }
 function switchTab(id){
+ if(id!=="beta")clearBetaCode();
  for(const x of document.querySelectorAll(".manage-section"))x.hidden=x.id!==id;
  for(const b of document.querySelectorAll("[data-section]")){if(b.dataset.section===id)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current")}
- if(id==="verification")run(fetchVerification);if(id==="risk")run(fetchRisk);if(id==="moderation")run(fetchModeration);if(id==="reconcile")run(fetchTransfers);if(id==="finance")run(loadOwnerFinance);if(id==="deliveries")run(fetchDeliveries);
+ if(id==="beta")run(fetchBeta);if(id==="verification")run(fetchVerification);if(id==="risk")run(fetchRisk);if(id==="moderation")run(fetchModeration);if(id==="reconcile")run(fetchTransfers);if(id==="finance")run(loadOwnerFinance);if(id==="deliveries")run(fetchDeliveries);
 }
 async function csvExport(payments=false){
  await run(async()=>{
@@ -352,7 +354,7 @@ async function csvExport(payments=false){
  },"Demo transaction CSV prepared.")
 }
 document.addEventListener("DOMContentLoaded",async()=>{
- $("refreshVerification").onclick=()=>run(fetchVerification,"Verification queue refreshed.");$("refreshRisk").onclick=()=>run(fetchRisk,"Risk signals refreshed.");$("riskFilter").onchange=renderRisk;
+ setupOwnerBeta();$("refreshVerification").onclick=()=>run(fetchVerification,"Verification queue refreshed.");$("refreshRisk").onclick=()=>run(fetchRisk,"Risk signals refreshed.");$("riskFilter").onchange=renderRisk;
  $("refreshModeration").onclick=()=>run(fetchModeration,"Moderation refreshed.");
  $("moderationActionForm").onsubmit=e=>{e.preventDefault();const id=Number($("moderationUid").value),decision=$("moderationAction").value,reason=$("moderationReason").value.trim();if(!confirm("Record "+decision+" for account #"+id+"? "+(["ban","suspend"].includes(decision)?"This ends sessions and live activity without deleting orders.":"This decision will be visible to the account.")))return;run(async()=>{await api("moderation/action",{id,action:decision,reason});$("moderationReason").value="";await refresh()},"Owner decision recorded.")};
  $("refreshDeliveries").onclick=()=>run(fetchDeliveries,"Delivery dashboard refreshed.");
@@ -455,4 +457,43 @@ function renderRisk(){
   form.onsubmit=e=>{e.preventDefault();run(async()=>{await api("risk/review",{uid:r.uid,signal:r.signal,fingerprint:r.fingerprint,decision:choose.value,note:note.value.trim(),demo_only:true});await fetchRisk()},"Risk review saved. No account restriction applied.")};
   card.append(form,action("Open account moderation",false,()=>selectModerationUser(r.uid,"warning")));root.append(card)
  }
+}
+
+function clearBetaCode(){
+ $("betaNewCode").value="";txt("betaCodeExpiry","");$("betaCodePanel").hidden=true;
+}
+async function fetchBeta(){
+ const session=ownerToken,data=await api("beta");if(session===ownerToken){betaData=data;renderBeta()}
+}
+function renderBeta(){
+ if(!betaData)return;const b=betaData;
+ txt("betaActive",number(b.active_invites));txt("betaJoined",number(b.joined));txt("betaPending",number(b.pending_feedback));
+ txt("betaSettingStatus",b.invite_required?"Invite-only registration enabled":"Preview registration open to anyone with preview access");
+ txt("betaToggle",b.invite_required?"Allow preview registration":"Require invitations");$("betaToggle").disabled=false;
+ table("betaInvites",["Invitation","Tester","Intended role","Expires (MU)","Status","Account","Action"],b.invites.map(i=>[
+ "#"+i.id,longText(i.label),i.intended_role,date(i.expires_at),label(i.status,i.status==="available"?"green":"amber"),i.used_by?"#"+i.used_by:"—",
+ i.status==="available"?action("Revoke",true,()=>{if(confirm("Revoke this unused invitation?"))run(async()=>{await api("beta/revoke",{id:i.id,demo_only:true});await fetchBeta()},"Unused invitation revoked.")}):"—"
+ ]),"No invitations yet.");
+ const root=$("betaFeedbackQueue");root.replaceChildren();
+ if(!b.feedback.length)root.append(el("div","empty","No test results received."));
+ for(const f of b.feedback){
+  const card=el("article","launch-card");card.append(el("h3","",f.feature),label(f.outcome==="passed"?"Worked":"Problem found",f.outcome==="passed"?"green":"amber"),el("p","muted",f.tester_label+" · Account #"+f.uid),el("p","muted",f.device+" · "+(f.app_mode==="home_screen"?"Home-screen app":f.app_mode==="browser"?"Browser":"Unknown mode")+" · "+date(f.created_at)));
+  if(f.note)card.append(el("p","long-cell",f.note));
+  if(f.reviewed_at)card.append(el("p","muted","Reviewed "+date(f.reviewed_at)));
+  else card.append(action("Mark reviewed",false,()=>run(async()=>{await api("beta/review",{id:f.id,demo_only:true});await fetchBeta()},"Test result marked reviewed.")));
+  root.append(card)
+ }
+}
+function setupOwnerBeta(){
+ $("refreshBeta").onclick=()=>run(fetchBeta,"Mobile beta refreshed.");
+ $("betaHideCode").onclick=clearBetaCode;
+ $("betaToggle").onclick=()=>{if(!betaData)return;const required=!betaData.invite_required;if(!confirm(required?"Require invitations for new registrations? Existing accounts will still work.":"Allow registration without invitations for anyone with preview access?"))return;run(async()=>{await api("beta/settings",{invite_required:required,demo_only:true});await fetchBeta()},"Beta registration setting saved.")};
+ $("betaInviteForm").onsubmit=e=>{
+  e.preventDefault();if(!$("betaCodePanel").hidden&&!confirm("Create another code? Save the previous code first; it cannot be shown again."))return;
+  run(async()=>{
+   const session=ownerToken;clearBetaCode();const r=await api("beta/invite",{label:$("betaTesterLabel").value.trim(),intended_role:$("betaRole").value,demo_only:true});
+   if(session!==ownerToken)return;
+   $("betaNewCode").value=r.code;txt("betaCodeExpiry","Expires "+date(r.expires_at)+" · one registration only");$("betaCodePanel").hidden=false;$("betaTesterLabel").value="";await fetchBeta()
+  },"Invitation created. Copy the code before hiding it.")
+ };
 }

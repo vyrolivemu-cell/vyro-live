@@ -1,3 +1,126 @@
+VYRO LIVE 31.0 — Mobile Beta Edition
+23 December 2026 | PRIVATE TEST ONLY | Mauritius and Rodrigues · MUR
+
+UPGRADE FROM V30
+1. End active broadcasts. Back up your current SQLite test database securely.
+   Record the Database ID, orders, demo balances and inventory in the owner
+   dashboard. Keep the existing Render service, persistent disk, VYRO_DB and
+   all environment variables, including preview, owner and relay passwords.
+   Never upload the database, credentials, API keys or real documents.
+2. Extract the ZIP into a new VYRO31 folder. Upload all 16 root files (not
+   the enclosing folder) to:
+   https://github.com/vyrolivemu-cell/vyro-live/upload/main
+   Commit message: VYRO LIVE 31.0 upgrade
+3. Wait for Render to complete deployment. Refresh in your laptop browser:
+   https://vyro-live-2lvj.onrender.com/?v=31
+   https://vyro-live-2lvj.onrender.com/owner?v=31
+   Both should display 31.0. Confirm Database ID and records are unchanged.
+   Stop if they differ unexpectedly. No new environment settings required.
+   New SQLite tables are additive. No reset or deletion is performed.
+
+PRIVATE MOBILE PILOT (2–3 FRIENDS)
+1. Unlock the owner dashboard using your separate owner password. Open the
+   Mobile Beta tab (first management tab). Select Require invitations,
+   confirm, and verify Invite-only registration enabled.
+   This setting is OFF by default so the upgrade does not unexpectedly
+   restrict current registration. Enable it before distributing preview
+   access. It restricts NEW registrations, not existing users or anonymous
+   browsing by someone already authorised to access the private preview.
+2. Create one invitation per friend using fictional labels (Tester 1,
+   Tester 2, Tester 3), choose the intended seller or buyer/viewer role.
+   The code appears ONCE. Copy it securely before hiding it, refreshing or
+   leaving the tab. The plain code is not stored in the database or logs;
+   only a SHA-256 hash is stored. Each random code permits one successful
+   new account registration, expires after 7 days, and can be revoked while
+   unused. A failed attempt does not consume the code. Codes are linked to
+   the resulting user account. Intended roles are for coordination only,
+   never grants of permission. Up to 20 active invites and 30 per day.
+3. Privately send the preview HTTPS address and each person's own code.
+   They also need the existing preview-access credentials: username vyro
+   and the separate VYRO_TEST_PASSWORD (share only by a secure channel).
+   NEVER share the owner password, actual account passwords or recovery
+   codes. Do not put the preview password or code in the URL or a public
+   social-media post. Owner access still needs its separate password.
+4. On their phone, they open the site, choose Account, enter a fictional
+   unique email (for example tester1@example.test), choose their own strong
+   password, paste the invitation code and tick fictional test consent.
+   Tap Register. Existing test users choose Sign in with their old account
+   password; invitation code not needed. Do not collect actual personal
+   information, customer addresses, bank details, identity documents or real
+   orders. Private preview is not real identity verification.
+5. Sellers open Studio and request demo seller approval if not already
+   approved. In owner dashboard > Seller approvals, review their request.
+   Invites alone do not allow selling or live broadcasting.
+6. On owner > Mobile Beta, verify Joined via invitation increments and the
+   code status is Used. Unused valid codes can be revoked; existing account
+   restrictions and appeals remain separate under Moderation.
+   To close new registrations, leave invite-only ON and revoke every unused
+   invite (or let it expire). To end all preview access, coordinate credential
+   rotation/preview access restrictions separately. Do not assume revoking a
+   code ends a session or changes an account.
+
+INSTALL VYRO LIVE ON A PHONE
+- This version is an installable web application (PWA), not a native APK,
+  Google Play release, iOS binary or TestFlight build. It requires internet.
+- Open the HTTPS preview in a regular browser (not WhatsApp/TikTok's embedded
+  browser). Complete the preview password prompt.
+- Android: use Chrome menu > Install and create shortcut / Install app /
+  Add to Home screen if offered. In Account, tap Mobile app installation &
+  test feedback; Install VYRO LIVE appears if the browser offers a prompt.
+  See https://support.google.com/chrome/answer/9658361?co=GENIE.Platform%3DAndroid
+- iPhone: open Safari, use page menu/Share > Add to Home Screen, enable Open
+  as Web App if available, then Add.
+  See https://support.apple.com/en-us/guide/iphone/iphea86e5236/ios
+- Open the VYRO LIVE icon. If prompted again, enter preview credentials and
+  sign into the test account. Account labels browser vs home-screen app
+  best-effort; browser/device permission and installation behavior vary.
+  If install is unavailable, continue in the browser and report the issue.
+- Camera/microphone and viewing use the existing real-time WebRTC feature.
+  Actual media performance needs a two-device test and working relay/network.
+  Sessions last 24 hours; sign in again if necessary. Keep VYRO LIVE in the
+  foreground and screen awake during a live show. No background broadcasting,
+  mobile push, offline private data, or real checkout/payment/delivery.
+
+FIRST PHONE REHEARSAL
+A. On each device, test the icon, sign-in and navigation. Report any issue.
+B. Seller in Studio: create a fictional product and stock quantity, then use
+   Test camera & microphone, confirm local image/audio meter, and start live.
+   Use a separate buyer/viewer account on another device, preferably another
+   Wi-Fi/mobile network. Join the show, check video, sound and comments.
+   Pin a product, add to cart, place a demo order and verify stock/update.
+C. Buyer: check Orders. Seller: update order status. Test Mauritius and
+   Rodrigues fictional delivery or collection, without dispatching anything.
+D. Account > Mobile app installation & test feedback > Send a test result.
+   Choose installation, sign-in, camera/mic, live/chat, listings, cart/demo
+   checkout, order tracking or other. Record Worked or Problem found with a
+   short non-sensitive note. For a problem, include what you tried, not
+   screenshots containing passwords or personal data. Reports have a broad
+   browser-derived device label and a best-effort app-mode indicator. Owner
+   sees them under Mobile Beta and can mark reviewed. Each account sees only
+   its own recent 30 reports. Owner displays up to 250 records, unreviewed
+   first, with counts across all records. Max 20 results/account/day.
+   Feedback is self-reported; it is not a device certification and never
+   changes account status, payment or order data.
+E. Repeat on Android and iPhone. Test the browser fallback separately.
+   Only after real-device tests should the pilot expand. Native Android/iOS
+   packaging, signing, store submissions, real gateway (MCB) approval and
+   marketplace integration remain separate work. The entire release stays
+   private/demo. No changes to the 5% simulated commission.
+
+LOCAL VALIDATION
+- Passed V30 to V31 migration, existing account sessions, old demo records,
+  invite authorization, transactional single-use redemption including race,
+  expiration, revocation, hashed codes, feedback ownership/review, restart.
+- Passed prior demo checkout, refund, verification, moderation, galleries,
+  variant stocks, inter-island delivery, live signaling and mocked media UI
+  regression tests. JS syntax and HTML ID checks passed.
+- Actual Android/iPhone camera, installation and relay/media tests have not
+  been performed in this build environment; complete the pilot above.
+- The preview remains a single-instance SQLite/WebRTC system, not a
+  demonstrated production-scale marketplace.
+
+--- HISTORICAL RELEASE NOTES: earlier versions (follow V31 steps above) ---
+
 VYRO LIVE 30.0 — Commercial Launch Preparation
 23 December 2026 | PRIVATE TEST ONLY | Mauritius and Rodrigues · MUR
 
